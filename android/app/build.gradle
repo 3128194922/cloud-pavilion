@@ -52,6 +52,13 @@ android {
         main.java.srcDirs += 'src/main/kotlin'
     }
 
+    // AGP 8.7 的 lintVital 与 Kotlin 2.x 分析 API 在 release 构建中会崩溃
+    // （KaCallableMemberCall），这里关闭 release 的 lint 阻断，构建仍会做编译与打包。
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
     defaultConfig {
         applicationId "com.cloudpavilion.app"
         // You can update the following values to match your application needs.

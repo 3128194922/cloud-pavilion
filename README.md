@@ -100,6 +100,7 @@ APK 输出于 `build/app/outputs/flutter-apk/`。
 - 登录页新增 Cloudreve v4 图形验证码（`/api/v4/site/captcha` + `captcha`/`ticket` 登录参数），适配开启 `captcha_type=normal` 的实例。
 - 更新检查指向本 fork，避免提示升级到上游未含验证码适配的版本。
 - 构建环境：Flutter 3.44.9（Dart 3.12.2）、Android SDK 36、Gradle 8.9、JDK 21。
-- 构建命令：`flutter build apk --release --split-per-abi`。
+- 构建命令：`flutter build apk --release`（项目已限定 armeabi-v7a/arm64-v8a，无需再 `--split-per-abi`）。
+- Windows 若遇到 `ninja: error: mkdir(...)` 路径过长，把 `PUB_CACHE` 指到短路径（如 `D:\pubcache`）后重新 `flutter pub get` 再构建。
 
 本 fork 仅用于个人局域网访问自建 Cloudreve，未上架应用商店。
