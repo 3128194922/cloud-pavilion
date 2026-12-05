@@ -53,37 +53,67 @@ class _LoginState extends State<Login> {
   /// 避免「点了没反应 / 空白验证码」看不出是站点不可达还是接口不返回图。
   Future<void> _loadCaptcha() async {
     if (mounted) setState(() => _captchaError = null);
-    try {
-      final result = await AuthApi.getCaptcha();
-      final data = result is Map ? result['data'] : null;
-      if (data is Map && data['image'] != null && data['ticket'] != null) {
-        final img = data['image'].toString();
-        final raw = img.contains(',') ? img.split(',').last : img;
-        // 先解码再 setState：图片数据损坏时立刻在这里暴露，而不是 build 里抛错
-        base64Decode(raw);
-        if (!mounted) return;
-        setState(() {
-          _captchaImage = raw;
-          _captchaTicket = data['ticket'].toString();
-          _captchaError = null;
-        });
-        return;
+    // 验证码必须向「地址栏里当前填写的站点」请求，不能沿用上次登录保存的旧地址
+    await _syncSiteAddress();
+    Object? lastError;
+    // 局域网首次连接可能偶发超时，自动重试一次（600ms 后）
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final result = await AuthApi.getCaptcha();
+        final data = result is Map ? result['data'] : null;
+        if (data is Map && data['image'] != null && data['ticket'] != null) {
+          final img = data['image'].toString();
+          final raw = img.contains(',') ? img.split(',').last : img;
+          // 先解码再 setState：图片数据损坏时立刻在这里暴露，而不是 build 里抛错
+          base64Decode(raw);
+          if (!mounted) return;
+          setState(() {
+            _captchaImage = raw;
+            _captchaTicket = data['ticket'].toString();
+            _captchaError = null;
+          });
+          return;
+        }
+        lastError = '验证码接口未返回图片';
+      } catch (e) {
+        lastError = e;
       }
-      if (mounted) setState(() => _captchaError = '验证码接口未返回图片');
-    } catch (e) {
-      if (mounted) setState(() => _captchaError = _captchaErrText(e));
+      if (attempt == 0) await Future.delayed(const Duration(milliseconds: 600));
+    }
+    if (mounted) {
+      setState(() => _captchaError =
+          lastError != null ? _captchaErrText(lastError) : '验证码获取失败');
     }
   }
 
-  /// 验证码加载失败的简短文案（截断过长的异常信息，避免撑爆提示条）
+  /// 把地址栏内容规范化后写入 CurrentBaseUrl，供 Dio 拦截器使用。
+  /// 只做补 scheme / 去尾斜杠，不校验可达性（不可达由请求报错暴露）。
+  Future<void> _syncSiteAddress() async {
+    var site = _siteAddrController.text.trim();
+    if (site.isEmpty) return;
+    if (!site.contains('://')) site = 'http://$site';
+    if (site.endsWith('/')) site = site.substring(0, site.length - 1);
+    await SpUtils.setString('CurrentBaseUrl', site);
+  }
+
+  /// 验证码加载失败的简短文案（针对局域网场景给出可操作提示）
   String _captchaErrText(Object e) {
-    String m = e.toString();
     if (e is DioException) {
-      m = e.message ?? e.type.name;
-      final code = e.response?.statusCode;
-      if (code != null) m = 'HTTP $code';
+      switch (e.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.sendTimeout:
+        case DioExceptionType.receiveTimeout:
+          return '连接超时：请确认手机与 192.168.10.210 在同一 Wi-Fi，且服务已启动';
+        case DioExceptionType.connectionError:
+          return '无法连接服务器：请检查地址、端口与防火墙';
+        default:
+          final code = e.response?.statusCode;
+          if (code != null) return '验证码获取失败：HTTP $code';
+          return '验证码获取失败：${e.message ?? e.type.name}';
+      }
     }
-    if (m.length > 60) m = m.substring(0, 60);
+    String m = e.toString();
+    if (m.length > 80) m = m.substring(0, 80);
     return '验证码获取失败：$m';
   }
 
