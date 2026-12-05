@@ -38,6 +38,7 @@ class _LoginState extends State<Login> {
   TextEditingController _captchaController = TextEditingController();
   String? _captchaImage;
   String? _captchaTicket;
+  String? _captchaError;
 
   // 控件被创建的时候，会执行 initState
   @override
@@ -48,21 +49,42 @@ class _LoginState extends State<Login> {
     _loadCaptcha();
   }
 
-  /// 加载图形验证码：成功保存 image/ticket，失败静默（登录时再提示）
+  /// 加载图形验证码：成功保存 image/ticket，失败保留上次图片并提示错误原因，
+  /// 避免「点了没反应 / 空白验证码」看不出是站点不可达还是接口不返回图。
   Future<void> _loadCaptcha() async {
+    if (mounted) setState(() => _captchaError = null);
     try {
       final result = await AuthApi.getCaptcha();
       final data = result is Map ? result['data'] : null;
       if (data is Map && data['image'] != null && data['ticket'] != null) {
+        final img = data['image'].toString();
+        final raw = img.contains(',') ? img.split(',').last : img;
+        // 先解码再 setState：图片数据损坏时立刻在这里暴露，而不是 build 里抛错
+        base64Decode(raw);
         if (!mounted) return;
         setState(() {
-          _captchaImage = data['image'].toString();
+          _captchaImage = raw;
           _captchaTicket = data['ticket'].toString();
+          _captchaError = null;
         });
+        return;
       }
-    } catch (_) {
-      // 加载失败静默，登录时再提示
+      if (mounted) setState(() => _captchaError = '验证码接口未返回图片');
+    } catch (e) {
+      if (mounted) setState(() => _captchaError = _captchaErrText(e));
     }
+  }
+
+  /// 验证码加载失败的简短文案（截断过长的异常信息，避免撑爆提示条）
+  String _captchaErrText(Object e) {
+    String m = e.toString();
+    if (e is DioException) {
+      m = e.message ?? e.type.name;
+      final code = e.response?.statusCode;
+      if (code != null) m = 'HTTP $code';
+    }
+    if (m.length > 60) m = m.substring(0, 60);
+    return '验证码获取失败：$m';
   }
 
   @override
@@ -196,15 +218,28 @@ class _LoginState extends State<Login> {
                                       ? Icon(Icons.refresh,
                                           color: AppColors.ink3)
                                       : Image.memory(
-                                          base64Decode(
-                                              _captchaImage!.split(',').last),
+                                          base64Decode(_captchaImage!),
                                           height: 44,
+                                          width: 92,
                                           fit: BoxFit.contain,
+                                          gaplessPlayback: true,
                                         ),
                                 ),
                               ),
                             ],
                           ),
+                          if (_captchaError != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  _captchaError!,
+                                  style: TextStyle(
+                                      fontSize: 12, color: Colors.red.shade400),
+                                ),
+                              ),
+                            ),
                           const SizedBox(height: 18),
                           PillButton(
                             label: '登录',

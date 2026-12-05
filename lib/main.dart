@@ -72,13 +72,13 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // 首帧后设置 Android 多任务卡片显示应用正式名称「云阁」（非阻塞，
+    // 首帧后设置 Android 多任务卡片显示应用正式名称「Cloudreve」（非阻塞，
     // 不放在 main() 中 await，避免平台通道未就绪导致启动卡在首帧；
     // 个别机型/系统不实现该方法会返回平台错误，属非关键装饰性调用，静默忽略，
     // 否则未捕获异常会被 AppExceptionHandle 兜底成「系统错误」toast）
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setApplicationSwitcherDescription(
-              const ApplicationSwitcherDescription(label: '云阁'))
+              const ApplicationSwitcherDescription(label: 'Cloudreve'))
           .catchError((Object _) {
         // 平台错误忽略，不影响使用
       });
@@ -116,7 +116,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       toastBuilder: (String msg) => CustomToast(msg),
     );
     return MaterialApp(
-      title: '云阁',
+      title: 'Cloudreve',
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
       themeMode: _mode,
