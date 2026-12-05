@@ -16,7 +16,7 @@ publish_to: "none" # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.5.5+6
+version: 1.6.0+7
 
 environment:
   sdk: ">=3.2.0-134.0.dev <4.0.0"
@@ -60,6 +60,7 @@ dependencies:
   package_info_plus: ^7.0.0
   # 网络类型监听（WiFi / 移动数据，用于省流策略）
   connectivity_plus: ^6.0.0
+  flutter_markdown: ^0.7.7+1
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -85,9 +86,8 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  # 打包进 App 的资源（仅赞赏码，其余截图仅供 README / GitHub 使用，不进 APK）
-  assets:
-    - images/赞赏码.png
+  # 打包进 App 的资源（其余截图仅供 README / GitHub 使用，不进 APK）
+  assets: []
 
 # App 图标源图配置（dart run flutter_launcher_icons 生成各密度图标）
 flutter_launcher_icons:

@@ -4,7 +4,6 @@ import 'package:cloudpavilion/page/index/account.dart';
 import 'package:cloudpavilion/page/index/category.dart';
 import 'package:cloudpavilion/page/index/download.dart';
 import 'package:cloudpavilion/page/index/index.dart';
-import 'package:cloudpavilion/util/UpdateChecker.dart';
 
 /// 底部通栏导航：纯白底色，选中态柔和浅蓝圆角按钮
 class Bottom extends StatefulWidget {
@@ -20,15 +19,8 @@ class _BottomState extends State<Bottom> {
   var _selectedIndex = 0;
   // 多选模式下隐藏底部导航，避免双层底栏
   bool _hideNav = false;
-  // 进入「用户」页次数（用于重播容量卡入场动画）
+  /// 进入「用户」页次数（用于重播容量卡入场动画）
   int _accountTick = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    // 启动后静默检查更新（24h 冷却，失败不打扰）
-    UpdateChecker.check(context: context);
-  }
 
   @override
   Widget build(BuildContext context) {

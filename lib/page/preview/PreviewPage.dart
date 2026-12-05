@@ -3,6 +3,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:cloudpavilion/api/FileApi.dart';
 import 'package:cloudpavilion/api/ShareApi.dart';
 import 'package:cloudpavilion/config/AppTheme.dart';
@@ -48,6 +49,8 @@ class _PreviewPageState extends State<PreviewPage> {
   bool _editing = false;
   bool _editLoading = false;
   bool _immersive = false;
+  /// Markdown 编辑时的预览开关
+  bool _mdPreview = false;
 
   /// 视频控制条拖拽中的临时进度（毫秒），松手后 seek 并清空
   double? _dragValue;
@@ -72,6 +75,7 @@ class _PreviewPageState extends State<PreviewPage> {
 
   FileItemModel get _current => _items[_index];
   String get _ext => _current.name.split('.').last.toLowerCase();
+  bool get _isMarkdown => _ext == 'md' || _ext == 'markdown';
   bool get _isImage => _imageExts.contains(_ext);
   bool get _isVideo => _videoExts.contains(_ext);
   bool get _hasSiblings => _items.length > 1;
@@ -129,7 +133,10 @@ class _PreviewPageState extends State<PreviewPage> {
 
   /// 退出文本编辑
   void _exitEdit() {
-    setState(() => _editing = false);
+    setState(() {
+      _editing = false;
+      _mdPreview = false;
+    });
   }
 
   /// 进入文本编辑模式（隐藏顶部栏，底部保留取消 / 保存）
@@ -137,6 +144,7 @@ class _PreviewPageState extends State<PreviewPage> {
     setState(() {
       _editing = true;
       _editLoading = true;
+      _mdPreview = false;
     });
     try {
       final url = await _urlOf(_current.path);
@@ -685,6 +693,17 @@ class _PreviewPageState extends State<PreviewPage> {
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
+        final ext = item.name.split('.').last.toLowerCase();
+        if (ext == 'md' || ext == 'markdown') {
+          return SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 28, 20, 48),
+            child: MarkdownBody(
+              data: snapshot.data!,
+              selectable: true,
+              styleSheet: _markdownStyle(context),
+            ),
+          );
+        }
         return SingleChildScrollView(
           // 上下加大留白，避免文字贴边 / 底部大段空白
           padding: const EdgeInsets.fromLTRB(20, 32, 20, 48),
@@ -701,10 +720,124 @@ class _PreviewPageState extends State<PreviewPage> {
     );
   }
 
-  Widget _buildTextEditor() {
-    if (_editLoading) {
-      return const Center(child: CircularProgressIndicator());
+  MarkdownStyleSheet _markdownStyle(BuildContext context) {
+    final base = TextStyle(
+      color: AppColors.ink,
+      fontSize: _fontSize,
+      height: _lineHeight,
+    );
+    return MarkdownStyleSheet(
+      p: base,
+      h1: base.copyWith(fontSize: _fontSize + 10, fontWeight: FontWeight.w700),
+      h2: base.copyWith(fontSize: _fontSize + 6, fontWeight: FontWeight.w700),
+      h3: base.copyWith(fontSize: _fontSize + 3, fontWeight: FontWeight.w600),
+      h4: base.copyWith(fontSize: _fontSize + 1, fontWeight: FontWeight.w600),
+      strong: base.copyWith(fontWeight: FontWeight.w700),
+      em: base.copyWith(fontStyle: FontStyle.italic),
+      code: TextStyle(
+        fontFamily: 'monospace',
+        fontSize: _fontSize - 2,
+        color: AppColors.ink,
+        backgroundColor: AppColors.surface,
+      ),
+      codeblockDecoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.line),
+      ),
+      codeblockPadding: const EdgeInsets.all(12),
+      blockquoteDecoration: BoxDecoration(
+        color: AppColors.surface,
+        border: Border(left: BorderSide(color: AppColors.primary, width: 3)),
+      ),
+      blockquotePadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      listBullet: base,
+      a: TextStyle(color: AppColors.primary, decoration: TextDecoration.underline),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(top: BorderSide(color: AppColors.line)),
+      ),
+    );
+  }
+
+  Widget _buildMarkdownToolbar() {
+    Widget btn(String label, VoidCallback onTap, {String? tip}) {
+      return TextButton(
+        onPressed: onTap,
+        style: TextButton.styleFrom(
+          minimumSize: const Size(42, 40),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          foregroundColor: AppColors.ink,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        ),
+        child: Text(label,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+      );
     }
+
+    return Container(
+      height: 46,
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        border: Border(bottom: BorderSide(color: AppColors.line)),
+      ),
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        children: [
+          btn('H1', () => _insertMdLine('# ')),
+          btn('H2', () => _insertMdLine('## ')),
+          btn('B', () => _insertMd('**', '**', '粗体')),
+          btn('I', () => _insertMd('*', '*', '斜体')),
+          btn('•', () => _insertMdLine('- ')),
+          btn('❝', () => _insertMdLine('> ')),
+          btn('</>', () => _insertMd('`', '`', '代码')),
+          btn('链接', () => _insertMd('[', '](https://)', '链接文字')),
+          btn('代码块', () => _insertMd('```\n', '\n```', '代码')),
+          Container(width: 1, margin: const EdgeInsets.symmetric(vertical: 10), color: AppColors.line),
+          btn(_mdPreview ? '编辑' : '预览', () {
+            setState(() => _mdPreview = !_mdPreview);
+          }),
+        ],
+      ),
+    );
+  }
+
+  void _insertMd(String before, String after, String placeholder) {
+    final text = _editController.text;
+    var sel = _editController.selection;
+    var start = sel.isValid ? sel.start : text.length;
+    var end = sel.isValid ? sel.end : text.length;
+    if (start > end) {
+      final t = start;
+      start = end;
+      end = t;
+    }
+    final picked = text.substring(start, end);
+    final body = picked.isEmpty ? placeholder : picked;
+    final insert = '$before$body$after';
+    final updated = text.replaceRange(start, end, insert);
+    _editController.value = TextEditingValue(
+      text: updated,
+      selection:
+          TextSelection.collapsed(offset: start + insert.length),
+    );
+    setState(() => _mdPreview = false);
+  }
+
+  void _insertMdLine(String prefix) {
+    final text = _editController.text;
+    final sel = _editController.selection;
+    final cursor = sel.isValid ? sel.start : text.length;
+    final lineStart = cursor <= 0 ? 0 : text.lastIndexOf('\n', cursor - 1) + 1;
+    final updated = text.replaceRange(lineStart, lineStart, prefix);
+    _editController.value = TextEditingValue(
+      text: updated,
+      selection: TextSelection.collapsed(offset: cursor + prefix.length),
+    );
+    setState(() => _mdPreview = false);
+  }
+
+  Widget _buildPlainTextField() {
     return Padding(
       padding: const EdgeInsets.all(4),
       child: TextField(
@@ -722,6 +855,30 @@ class _PreviewPageState extends State<PreviewPage> {
           contentPadding: const EdgeInsets.all(12),
         ),
       ),
+    );
+  }
+
+  Widget _buildTextEditor() {
+    if (_editLoading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (!_isMarkdown) return _buildPlainTextField();
+    return Column(
+      children: [
+        _buildMarkdownToolbar(),
+        Expanded(
+          child: _mdPreview
+              ? SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 40),
+                  child: MarkdownBody(
+                    data: _editController.text,
+                    selectable: true,
+                    styleSheet: _markdownStyle(context),
+                  ),
+                )
+              : _buildPlainTextField(),
+        ),
+      ],
     );
   }
 

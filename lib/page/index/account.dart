@@ -18,11 +18,9 @@ import 'package:cloudpavilion/util/AuthState.dart';
 import 'package:cloudpavilion/util/DownloadManager.dart';
 import 'package:cloudpavilion/util/TokenAutoRefresh.dart';
 import 'package:cloudpavilion/util/TokenManager.dart';
-import 'package:cloudpavilion/util/UpdateChecker.dart';
 import 'package:cloudpavilion/util/UploadManager.dart';
 import 'package:intl/intl.dart';
 import '../../util/SpUtils.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 /// 原生下载相关通道
 const _downloadsChannel = MethodChannel('cloudreve/downloads');
@@ -47,7 +45,6 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
     },
     "userName": ""
   };
-  final Uri _url = Uri.parse('https://github.com/Miriy-been/cloud-pavilion');
   late String _freshTime = "";
   late int _used = 0;
   late int _total = 1;
@@ -176,72 +173,6 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
     );
   }
 
-  /// 赞赏码内容（置于「支持开发者」折叠面板内）
-  Widget _buildRewardBody() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
-      child: Column(
-        children: [
-          GestureDetector(
-            onTap: _showRewardPreview,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Image.asset(
-                'images/赞赏码.png',
-                width: 180,
-                height: 180,
-                fit: BoxFit.cover,
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            '如果觉得好用，欢迎扫码支持一下',
-            style: TextStyle(fontSize: 12, color: AppColors.ink3),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 赞赏码大图预览
-  void _showRewardPreview() {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SheetHandle(),
-              const SizedBox(height: 12),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.asset(
-                  'images/赞赏码.png',
-                  width: 280,
-                  height: 280,
-                  fit: BoxFit.cover,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '感谢支持',
-                style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.ink),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   /// 个人信息区
   Widget _buildProfile(String nickname, String avatar, String siteName) {
     return Row(
@@ -357,26 +288,11 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
               ),
               children: [
                 SettingRow(
-                  icon: Icons.forum_outlined,
-                  iconColor: AppColors.warning,
-                  iconBg: AppColors.warningBg,
-                  label: '项目地址',
-                  onTap: () => launchUrl(_url),
-                ),
-                SettingRow(
                   icon: Icons.download_outlined,
                   iconColor: FileType.IMAGE.fg,
                   iconBg: FileType.IMAGE.bg,
                   label: '下载路径',
                   onTap: _showDownloadPathSheet,
-                ),
-                SettingRow(
-                  icon: Icons.system_update_alt,
-                  iconColor: AppColors.primary,
-                  iconBg: AppColors.primarySoft,
-                  label: '检查更新',
-                  onTap: () =>
-                      UpdateChecker.check(manual: true, context: context),
                 ),
                 SettingRow(
                   icon: Icons.cleaning_services_outlined,
@@ -386,30 +302,6 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
                   onTap: _clearCache,
                 ),
               ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        // 支持开发者（折叠面板，赞赏码）
-        GroupCard(
-          children: [
-            ExpansionTile(
-              tilePadding: const EdgeInsets.symmetric(horizontal: 14),
-              childrenPadding: EdgeInsets.zero,
-              shape: const Border(),
-              collapsedShape: const Border(),
-              iconColor: AppColors.ink3,
-              collapsedIconColor: AppColors.ink3,
-              leading: _tileIcon(
-                  Icons.favorite, AppColors.danger, AppColors.dangerBg),
-              title: Text(
-                '支持开发者',
-                style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.ink),
-              ),
-              children: [_buildRewardBody()],
             ),
           ],
         ),
