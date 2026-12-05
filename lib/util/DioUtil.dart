@@ -38,6 +38,7 @@ class DioUtil {
 
   /// 标准认证头（Cloudreve 默认读取，Bearer 前缀必须有）
   static const String authHeaderName = 'Authorization';
+
   /// 兼容自定义认证头：部分自建站点（含 ModelScope 托管实例）把认证头改成
   /// X-Cloudreve-Token，两个头同时携带，服务端按自己读取的那个认证即可
   static const String altAuthHeaderName = 'X-Cloudreve-Token';
@@ -62,7 +63,7 @@ class DioUtil {
   DioUtil._internal() {
     _instance = this;
     BaseOptions options = BaseOptions(
-        baseUrl: 'http://127.0.0.1:5212',
+        baseUrl: 'http://192.168.10.210:5212',
         connectTimeout: connectTimeout,
         receiveTimeout: receiveTimeout);
     _dio = Dio(options);

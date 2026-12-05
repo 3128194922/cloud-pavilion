@@ -35,12 +35,34 @@ class _LoginState extends State<Login> {
   TextEditingController _siteAddrController = TextEditingController();
   TextEditingController _emailController = TextEditingController();
   TextEditingController _passwordController = TextEditingController();
+  TextEditingController _captchaController = TextEditingController();
+  String? _captchaImage;
+  String? _captchaTicket;
 
   // 控件被创建的时候，会执行 initState
   @override
   void initState() {
     super.initState();
+    _siteAddrController.text = 'http://192.168.10.210:5212';
     getTitle();
+    _loadCaptcha();
+  }
+
+  /// 加载图形验证码：成功保存 image/ticket，失败静默（登录时再提示）
+  Future<void> _loadCaptcha() async {
+    try {
+      final result = await AuthApi.getCaptcha();
+      final data = result is Map ? result['data'] : null;
+      if (data is Map && data['image'] != null && data['ticket'] != null) {
+        if (!mounted) return;
+        setState(() {
+          _captchaImage = data['image'].toString();
+          _captchaTicket = data['ticket'].toString();
+        });
+      }
+    } catch (_) {
+      // 加载失败静默，登录时再提示
+    }
   }
 
   @override
@@ -56,8 +78,8 @@ class _LoginState extends State<Login> {
                 final padTop = MediaQuery.of(context).padding.top;
                 return SingleChildScrollView(
                   // 上边距含状态栏；整体垂直居中，避免顶部过挤、底部空太多
-                  padding: EdgeInsets.fromLTRB(
-                      pagePad, padTop + 16, pagePad, 24),
+                  padding:
+                      EdgeInsets.fromLTRB(pagePad, padTop + 16, pagePad, 24),
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
                         minHeight: constraints.maxHeight - padTop - 40),
@@ -102,7 +124,7 @@ class _LoginState extends State<Login> {
                           const SizedBox(height: 10),
                           _LoginField(
                             icon: Icons.public,
-                            hintText: 'https://your-site.com',
+                            hintText: 'http://192.168.10.210:5212',
                             controller: _siteAddrController,
                             keyboardType: TextInputType.url,
                           ),
@@ -146,6 +168,42 @@ class _LoginState extends State<Login> {
                             controller: _passwordController,
                             obscure: true,
                             keyboardType: TextInputType.visiblePassword,
+                          ),
+                          const SizedBox(height: 16),
+                          // 验证码
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _LoginField(
+                                  icon: Icons.verified_user_outlined,
+                                  hintText: '验证码',
+                                  controller: _captchaController,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              GestureDetector(
+                                onTap: _loadCaptcha,
+                                child: Container(
+                                  height: 52,
+                                  width: 110,
+                                  decoration: BoxDecoration(
+                                    color: AppColors.surface,
+                                    border: Border.all(
+                                        color: AppColors.line, width: 1.5),
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: _captchaImage == null
+                                      ? Icon(Icons.refresh,
+                                          color: AppColors.ink3)
+                                      : Image.memory(
+                                          base64Decode(
+                                              _captchaImage!.split(',').last),
+                                          height: 44,
+                                          fit: BoxFit.contain,
+                                        ),
+                                ),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 18),
                           PillButton(
@@ -192,25 +250,34 @@ class _LoginState extends State<Login> {
   /// 登录（先配置站点，再账号密码登录）
   void login(BuildContext context) async {
     try {
-      // 1. 校验站点地址并保存站点配置
+      // 1. 校验验证码已获取且已输入
+      if (_captchaTicket == null ||
+          _captchaTicket!.isEmpty ||
+          _captchaController.text.trim().isEmpty) {
+        throw DebugReportException('请先获取并输入验证码');
+      }
+      // 2. 校验站点地址并保存站点配置
       final siteUrl = await _prepareSite();
 
-      // 2. 校验邮箱和密码
+      // 3. 校验邮箱和密码
       if (_emailController.text.isEmpty) {
         throw FormatException('邮箱不能为空');
       }
       if (_passwordController.text.isEmpty) {
         throw FormatException('密码不能为空');
       }
-      // 3. 登录（V4 JWT）
+      // 4. 登录（V4 JWT）
       var result = await AuthApi.login(
-          _emailController.text, _passwordController.text);
-      if (result['code'] == 203) {
-        throw DebugReportException('该站点启用了两步验证，暂不支持');
-      }
+          _emailController.text, _passwordController.text,
+          captcha: _captchaController.text.trim(), ticket: _captchaTicket!);
       if (result['code'] != 0) {
-        throw DebugReportException(
-            result['msg']?.toString() ?? '邮箱或密码错误');
+        // 登录失败：刷新验证码并清空输入，服务端 msg 原样提示
+        _captchaController.clear();
+        _loadCaptcha();
+        if (result['code'] == 203) {
+          throw DebugReportException('该站点启用了两步验证，暂不支持');
+        }
+        throw DebugReportException(result['msg']?.toString() ?? '邮箱或密码错误');
       }
 
       if (!mounted || !context.mounted) return;
@@ -255,16 +322,19 @@ class _LoginState extends State<Login> {
     } else {
       msg = '操作失败：$e';
     }
-    ScaffoldMessenger.of(context)
-        .showSnackBar(appSnack(msg));
+    ScaffoldMessenger.of(context).showSnackBar(appSnack(msg));
   }
 
   /// 校验并保存站点地址，返回去掉末尾斜杠的站点 URL
   Future<String> _prepareSite() async {
-    if (!Uri.parse(_siteAddrController.text).isAbsolute) {
+    String siteUrl = _siteAddrController.text;
+    // 未带协议头时自动补 http://（如 192.168.10.210:5212）
+    if (!siteUrl.contains('://')) {
+      siteUrl = 'http://$siteUrl';
+    }
+    if (!Uri.parse(siteUrl).isAbsolute) {
       throw DebugReportException('站点配置错误');
     }
-    String siteUrl = _siteAddrController.text;
     if (siteUrl.endsWith('/')) {
       siteUrl = siteUrl.substring(0, siteUrl.length - 1);
     }
@@ -277,8 +347,8 @@ class _LoginState extends State<Login> {
   }
 
   /// 登录成功后的统一收尾：保存 token 对、本地账号并跳转根目录
-  Future<void> _finalizeLogin(BuildContext context,
-      Map<String, dynamic> result, String siteUrl, String userName) async {
+  Future<void> _finalizeLogin(BuildContext context, Map<String, dynamic> result,
+      String siteUrl, String userName) async {
     // 登录新账号：清空文件列表 / 元数据缓存，避免串用上一个账号的数据
     FileApi.clearAllCache();
     // 保存 token 对
