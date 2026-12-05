@@ -65,7 +65,7 @@ class DioUtil {
   DioUtil._internal() {
     _instance = this;
     BaseOptions options = BaseOptions(
-        baseUrl: 'http://192.168.10.210:5212',
+        baseUrl: '',
         connectTimeout: connectTimeout,
         receiveTimeout: receiveTimeout);
     _dio = Dio(options);

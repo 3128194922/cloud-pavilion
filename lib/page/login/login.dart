@@ -14,6 +14,7 @@ import 'package:cloudpavilion/util/TokenManager.dart';
 import 'package:cloudpavilion/util/UploadManager.dart';
 import 'package:cloudpavilion/util/WorkflowTaskManager.dart';
 import 'dart:convert';
+import 'dart:async';
 
 import '../../config/SlideUpPageRoute.dart';
 
@@ -39,50 +40,103 @@ class _LoginState extends State<Login> {
   String? _captchaImage;
   String? _captchaTicket;
   String? _captchaError;
+  Timer? _siteDebounce;
+  bool _captchaLoading = false;
 
   // 控件被创建的时候，会执行 initState
   @override
   void initState() {
     super.initState();
-    _siteAddrController.text = 'http://192.168.10.210:5212';
+    _siteAddrController.addListener(_onSiteChanged);
     getTitle();
-    _loadCaptcha();
+    _initSite();
+  }
+
+  @override
+  void dispose() {
+    _siteDebounce?.cancel();
+    _siteAddrController.removeListener(_onSiteChanged);
+    super.dispose();
+  }
+
+  /// 地址栏停止输入 800ms 后自动取一张验证码，省去用户找刷新按钮
+  void _onSiteChanged() {
+    _siteDebounce?.cancel();
+    final site = _siteAddrController.text.trim();
+    if (site.isEmpty) return;
+    // 地址变了，旧 ticket 必然失效，先清掉再重新取图
+    if (_captchaTicket != null && mounted) {
+      setState(() {
+        _captchaTicket = null;
+        _captchaImage = null;
+        _captchaError = null;
+      });
+    }
+    _siteDebounce = Timer(const Duration(milliseconds: 800), _loadCaptcha);
+  }
+
+  /// 1.5.5 起首次启动强制清空站点地址（不再预置本地地址）；
+  /// 之后仅恢复用户自己填过并登录成功的地址。
+  Future<void> _initSite() async {
+    final migrated = await SpUtils.getBool('site_blank_default_v155');
+    if (!migrated) {
+      await SpUtils.setString('CurrentBaseUrl', '');
+      await SpUtils.setBool('site_blank_default_v155', true);
+      return;
+    }
+    final saved = await SpUtils.getString('CurrentBaseUrl');
+    if (!mounted || saved.isEmpty) return;
+    // 赋值会触发 _onSiteChanged，800ms 后自动取验证码
+    _siteAddrController.text = saved;
   }
 
   /// 加载图形验证码：成功保存 image/ticket，失败保留上次图片并提示错误原因，
   /// 避免「点了没反应 / 空白验证码」看不出是站点不可达还是接口不返回图。
   Future<void> _loadCaptcha() async {
-    if (mounted) setState(() => _captchaError = null);
-    // 验证码必须向「地址栏里当前填写的站点」请求，不能沿用上次登录保存的旧地址
-    await _syncSiteAddress();
-    Object? lastError;
-    // 局域网首次连接可能偶发超时，自动重试一次（600ms 后）
-    for (var attempt = 0; attempt < 2; attempt++) {
-      try {
-        final result = await AuthApi.getCaptcha();
-        final data = result is Map ? result['data'] : null;
-        if (data is Map && data['image'] != null && data['ticket'] != null) {
-          final img = data['image'].toString();
-          final raw = img.contains(',') ? img.split(',').last : img;
-          // 先解码再 setState：图片数据损坏时立刻在这里暴露，而不是 build 里抛错
-          base64Decode(raw);
-          if (!mounted) return;
-          setState(() {
-            _captchaImage = raw;
-            _captchaTicket = data['ticket'].toString();
-            _captchaError = null;
-          });
-          return;
-        }
-        lastError = '验证码接口未返回图片';
-      } catch (e) {
-        lastError = e;
+    if (_captchaLoading) return;
+    _captchaLoading = true;
+    try {
+      if (mounted) setState(() => _captchaError = null);
+      final site = _siteAddrController.text.trim();
+      if (site.isEmpty) {
+        if (mounted) setState(() => _captchaError = '请先填写站点地址');
+        return;
       }
-      if (attempt == 0) await Future.delayed(const Duration(milliseconds: 600));
-    }
-    if (mounted) {
-      setState(() => _captchaError =
-          lastError != null ? _captchaErrText(lastError) : '验证码获取失败');
+      // 验证码必须向「地址栏里当前填写的站点」请求，不能沿用上次登录保存的旧地址
+      await _syncSiteAddress();
+      Object? lastError;
+      // 局域网首次连接可能偶发超时，自动重试一次（600ms 后）
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final result = await AuthApi.getCaptcha();
+          final data = result is Map ? result['data'] : null;
+          if (data is Map && data['image'] != null && data['ticket'] != null) {
+            final img = data['image'].toString();
+            final raw = img.contains(',') ? img.split(',').last : img;
+            // 先解码再 setState：图片数据损坏时立刻在这里暴露，而不是 build 里抛错
+            base64Decode(raw);
+            if (!mounted) return;
+            setState(() {
+              _captchaImage = raw;
+              _captchaTicket = data['ticket'].toString();
+              _captchaError = null;
+            });
+            return;
+          }
+          lastError = '验证码接口未返回图片';
+        } catch (e) {
+          lastError = e;
+        }
+        if (attempt == 0) {
+          await Future.delayed(const Duration(milliseconds: 600));
+        }
+      }
+      if (mounted) {
+        setState(() => _captchaError =
+            lastError != null ? _captchaErrText(lastError) : '验证码获取失败');
+      }
+    } finally {
+      _captchaLoading = false;
     }
   }
 
@@ -103,7 +157,7 @@ class _LoginState extends State<Login> {
         case DioExceptionType.connectionTimeout:
         case DioExceptionType.sendTimeout:
         case DioExceptionType.receiveTimeout:
-          return '连接超时：请确认手机与 192.168.10.210 在同一 Wi-Fi，且服务已启动';
+          return '连接超时：请确认手机与服务器在同一 Wi-Fi，且服务已启动';
         case DioExceptionType.connectionError:
           return '无法连接服务器：请检查地址、端口与防火墙';
         default:
@@ -176,7 +230,7 @@ class _LoginState extends State<Login> {
                           const SizedBox(height: 10),
                           _LoginField(
                             icon: Icons.public,
-                            hintText: 'http://192.168.10.210:5212',
+                            hintText: 'https://cloud.example.com',
                             controller: _siteAddrController,
                             keyboardType: TextInputType.url,
                           ),
@@ -315,14 +369,15 @@ class _LoginState extends State<Login> {
   /// 登录（先配置站点，再账号密码登录）
   void login(BuildContext context) async {
     try {
-      // 1. 校验验证码已获取且已输入
+      // 1. 校验站点地址并保存站点配置（地址为空时在这里先拦下）
+      final siteUrl = await _prepareSite();
+
+      // 2. 校验验证码已获取且已输入
       if (_captchaTicket == null ||
           _captchaTicket!.isEmpty ||
           _captchaController.text.trim().isEmpty) {
         throw DebugReportException('请先获取并输入验证码');
       }
-      // 2. 校验站点地址并保存站点配置
-      final siteUrl = await _prepareSite();
 
       // 3. 校验邮箱和密码
       if (_emailController.text.isEmpty) {
@@ -392,8 +447,11 @@ class _LoginState extends State<Login> {
 
   /// 校验并保存站点地址，返回去掉末尾斜杠的站点 URL
   Future<String> _prepareSite() async {
-    String siteUrl = _siteAddrController.text;
-    // 未带协议头时自动补 http://（如 192.168.10.210:5212）
+    String siteUrl = _siteAddrController.text.trim();
+    if (siteUrl.isEmpty) {
+      throw DebugReportException('请填写站点地址');
+    }
+    // 未带协议头时自动补 http://（如 192.168.1.10:5212）
     if (!siteUrl.contains('://')) {
       siteUrl = 'http://$siteUrl';
     }

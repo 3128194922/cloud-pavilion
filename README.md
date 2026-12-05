@@ -96,7 +96,7 @@ APK 输出于 `build/app/outputs/flutter-apk/`。
 
 ## 本 fork 的改动（个人自建 Cloudreve）
 
-- 默认站点改为 `http://192.168.10.210:5212`；登录页站点地址支持不带 `http://` 自动补全。
+- 登录页站点地址默认为空，由用户自行填写；支持不带 `http://` 自动补全。
 - 登录页新增 Cloudreve v4 图形验证码（`/api/v4/site/captcha` + `captcha`/`ticket` 登录参数），适配开启 `captcha_type=normal` 的实例。
 - 更新检查指向本 fork，避免提示升级到上游未含验证码适配的版本。
 - 构建环境：Flutter 3.44.9（Dart 3.12.2）、Android SDK 36、Gradle 8.9、JDK 21。
