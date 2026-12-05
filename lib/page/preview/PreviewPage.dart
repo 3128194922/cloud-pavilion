@@ -1,4 +1,5 @@
 import 'dart:ui' show ImageFilter;
+import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -49,8 +50,12 @@ class _PreviewPageState extends State<PreviewPage> {
   bool _editing = false;
   bool _editLoading = false;
   bool _immersive = false;
-  /// Markdown 编辑时的预览开关
-  bool _mdPreview = false;
+  /// Markdown 编辑器布局：0=左/上编辑 + 右/下实时预览，1=纯编辑，2=纯预览
+  static const int _mdSplit = 0;
+  static const int _mdEditOnly = 1;
+  static const int _mdPreviewOnly = 2;
+  int _mdMode = _mdSplit;
+  Timer? _mdRenderDebounce;
 
   /// 视频控制条拖拽中的临时进度（毫秒），松手后 seek 并清空
   double? _dragValue;
@@ -98,15 +103,27 @@ class _PreviewPageState extends State<PreviewPage> {
       _index = 0;
     }
     _pageController = PageController(initialPage: _index);
+    _editController.addListener(_onMdChanged);
     _setupVideo();
   }
 
   @override
   void dispose() {
+    _mdRenderDebounce?.cancel();
+    _editController.removeListener(_onMdChanged);
     _videoController?.dispose();
     _editController.dispose();
     _pageController.dispose();
     super.dispose();
+  }
+
+  /// Markdown 实时预览：输入后 120ms 合并刷新，避免每个字符重建整页
+  void _onMdChanged() {
+    if (!_editing || !_isMarkdown) return;
+    _mdRenderDebounce?.cancel();
+    _mdRenderDebounce = Timer(const Duration(milliseconds: 120), () {
+      if (mounted && _editing && _isMarkdown) setState(() {});
+    });
   }
 
   /// 为当前文件初始化视频播放器（切换文件时重建）
@@ -135,7 +152,7 @@ class _PreviewPageState extends State<PreviewPage> {
   void _exitEdit() {
     setState(() {
       _editing = false;
-      _mdPreview = false;
+      _mdMode = _mdSplit;
     });
   }
 
@@ -144,7 +161,7 @@ class _PreviewPageState extends State<PreviewPage> {
     setState(() {
       _editing = true;
       _editLoading = true;
-      _mdPreview = false;
+      _mdMode = _mdSplit;
     });
     try {
       final url = await _urlOf(_current.path);
@@ -794,9 +811,16 @@ class _PreviewPageState extends State<PreviewPage> {
           btn('链接', () => _insertMd('[', '](https://)', '链接文字')),
           btn('代码块', () => _insertMd('```\n', '\n```', '代码')),
           Container(width: 1, margin: const EdgeInsets.symmetric(vertical: 10), color: AppColors.line),
-          btn(_mdPreview ? '编辑' : '预览', () {
-            setState(() => _mdPreview = !_mdPreview);
-          }),
+          btn(
+            _mdMode == _mdSplit
+                ? '纯编辑'
+                : (_mdMode == _mdEditOnly ? '预览' : '分栏'),
+            () {
+              setState(() {
+                _mdMode = (_mdMode + 1) % 3;
+              });
+            },
+          ),
         ],
       ),
     );
@@ -821,7 +845,7 @@ class _PreviewPageState extends State<PreviewPage> {
       selection:
           TextSelection.collapsed(offset: start + insert.length),
     );
-    setState(() => _mdPreview = false);
+    setState(() => _mdMode = _mdSplit);
   }
 
   void _insertMdLine(String prefix) {
@@ -834,7 +858,7 @@ class _PreviewPageState extends State<PreviewPage> {
       text: updated,
       selection: TextSelection.collapsed(offset: cursor + prefix.length),
     );
-    setState(() => _mdPreview = false);
+    setState(() => _mdMode = _mdSplit);
   }
 
   Widget _buildPlainTextField() {
@@ -858,26 +882,57 @@ class _PreviewPageState extends State<PreviewPage> {
     );
   }
 
+  Widget _buildMdPreviewPane({String? data}) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 40),
+      child: MarkdownBody(
+        data: data ?? _editController.text,
+        selectable: true,
+        styleSheet: _markdownStyle(context),
+      ),
+    );
+  }
+
   Widget _buildTextEditor() {
     if (_editLoading) {
       return const Center(child: CircularProgressIndicator());
     }
     if (!_isMarkdown) return _buildPlainTextField();
+    final editor = _buildPlainTextField();
+    final preview = _buildMdPreviewPane();
+    Widget body;
+    if (_mdMode == _mdEditOnly) {
+      body = editor;
+    } else if (_mdMode == _mdPreviewOnly) {
+      body = preview;
+    } else {
+      body = LayoutBuilder(
+        builder: (context, constraints) {
+          // 竖屏 / 窄屏上下分栏，横屏 / 平板左右分栏，边写边看渲染结果
+          final vertical = constraints.maxWidth < 720;
+          if (vertical) {
+            return Column(
+              children: [
+                Expanded(child: editor),
+                Container(height: 1, color: AppColors.line),
+                Expanded(child: preview),
+              ],
+            );
+          }
+          return Row(
+            children: [
+              Expanded(child: editor),
+              Container(width: 1, color: AppColors.line),
+              Expanded(child: preview),
+            ],
+          );
+        },
+      );
+    }
     return Column(
       children: [
         _buildMarkdownToolbar(),
-        Expanded(
-          child: _mdPreview
-              ? SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 40),
-                  child: MarkdownBody(
-                    data: _editController.text,
-                    selectable: true,
-                    styleSheet: _markdownStyle(context),
-                  ),
-                )
-              : _buildPlainTextField(),
-        ),
+        Expanded(child: body),
       ],
     );
   }
