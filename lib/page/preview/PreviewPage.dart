@@ -2,6 +2,7 @@ import 'dart:ui' show ImageFilter;
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
@@ -165,8 +166,9 @@ class _PreviewPageState extends State<PreviewPage> {
     });
     try {
       final url = await _urlOf(_current.path);
-      final r = await Dio()
-          .get(url, options: Options(responseType: ResponseType.plain));
+      final r = await Dio().get(url,
+          options: Options(responseType: ResponseType.plain,
+              headers: {'Cache-Control': 'no-cache'}));
       _editController.text = r.data?.toString() ?? '';
     } catch (_) {
       _editController.text = '';
@@ -176,15 +178,54 @@ class _PreviewPageState extends State<PreviewPage> {
   }
 
   Future<void> _saveEdit() async {
+    final uri = _current.path;
+    final content = _editController.text;
     try {
-      await FileApi.updateFileContent(_current.path, _editController.text);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(appSnack('已保存'));
-      _exitEdit();
+      await FileApi.updateFileContent(uri, content);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(appSnack('保存失败：$e'));
+      return;
+    }
+    // 服务端返回成功不代表内容已落到磁盘，必须回读比对：
+    // Cloudreve v4 的 PUT /file/content 会返回 200，但直链/CDN 可能仍给旧内容。
+    final verified = await _verifySavedContent(uri, content);
+    if (!mounted) return;
+    if (!verified) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          appSnack('已提交，但回读内容不一致，请退出重进确认'));
+      return;
+    }
+    // 直链缓存必须失效，否则返回预览仍读旧 URL 的旧内容
+    FileApi.invalidateUrlCache(uri);
+    ScaffoldMessenger.of(context).showSnackBar(appSnack('已保存'));
+    _exitEdit();
+  }
+
+  /// 回读远端内容与本地文本比对（忽略行尾 CRLF 差异）
+  Future<bool> _verifySavedContent(String uri, String expected) async {
+    try {
+      final url = await FileApi.getDownloadUrl(uri, download: false);
+      final r = await Dio().get(url,
+          options: Options(responseType: ResponseType.plain,
+              headers: {'Cache-Control': 'no-cache'}));
+      final remote = (r.data?.toString() ?? '')
+          .replaceAll('\r\n', '\n')
+          .trimRight();
+      final local = expected.replaceAll('\r\n', '\n').trimRight();
+      if (remote != local) {
+        // 打印差异摘要，便于用 logcat 定位是「根本没写」还是「编码/换行差异」
+        debugPrint('[save-verify] mismatch uri=$uri '
+            'remoteLen=${remote.length} localLen=${local.length}');
+        debugPrint('[save-verify] remoteHead=${remote.length > 60 ? remote.substring(0, 60) : remote}');
+        debugPrint('[save-verify] localHead=${local.length > 60 ? local.substring(0, 60) : local}');
+        return false;
+      }
+      return true;
+    } catch (e) {
+      debugPrint('[save-verify] error uri=$uri $e');
+      return false;
     }
   }
 

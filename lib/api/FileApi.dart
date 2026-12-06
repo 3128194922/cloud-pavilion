@@ -34,6 +34,20 @@ class FileApi {
     _listCache.removeWhere((key, _) => key.startsWith('$uri|'));
   }
 
+  /// 清空指 URI 的直链缓存（编辑保存后调用，否则预览仍拿旧 URL 的旧内容）
+  static void invalidateUrlCache(String? uri) {
+    if (uri == null) {
+      _urlCache.clear();
+      _urlCacheExpiryAt.clear();
+      SpUtils.remove(_urlCachePrefKey);
+      return;
+    }
+    _urlCache.removeWhere((key, _) => key.contains('|$uri|'));
+    _urlCacheExpiryAt.removeWhere((key, _) => key.contains('|$uri|'));
+    // 把清空后的缓存写回磁盘（_saveUrlCache 内部按当前内存重写整份）
+    _saveUrlCache(_urlCachePrefKey, '', 0);
+  }
+
   /// 账号切换 / 重新登录时清空全部缓存，避免跨账号数据串用
   static void clearAllCache() {
     _listCache.clear();
