@@ -63,6 +63,14 @@ class _BufferingIndicatorState extends State<BufferingIndicator> {
     return end;
   }
 
+  /// 当前位置之后还有多少秒已缓存（缓冲余量）。
+  /// 注意不能用 bufferedEnd 的绝对值：那是「缓冲到第几秒」，
+  /// 播到 5048 秒时就会显示成「已缓冲 5048 秒」。
+  Duration _bufferedAhead(VideoPlayerValue v) {
+    final ahead = _bufferedEnd(v) - v.position;
+    return ahead.isNegative ? Duration.zero : ahead;
+  }
+
   void _sample() {
     if (!mounted) return;
     final value = widget.controller.value;
@@ -163,7 +171,7 @@ class _BufferingIndicatorState extends State<BufferingIndicator> {
             if (!widget.compact) ...[
               const SizedBox(height: 6),
               Text(
-                '已缓冲 ${value.buffered.isEmpty ? 0 : _bufferedEnd(value).inSeconds} 秒',
+                '已缓冲 ${_bufferedAhead(value).inSeconds} 秒',
                 style: const TextStyle(color: Colors.white54, fontSize: 11),
               ),
             ],
