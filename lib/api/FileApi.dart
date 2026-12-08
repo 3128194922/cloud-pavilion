@@ -180,6 +180,63 @@ class FileApi {
   /// [nextPageToken] 游标分页 token。Cloudreve V4 默认开启游标分页
   /// （`use_cursor_pagination=1`），此时 `page` 参数被服务端忽略，
   /// 翻页唯一可靠的方式是把上一页返回的 `pagination.next_token` 回传。
+  /// 视频画质清单（原画 + 可下探档位及转码状态）
+  ///
+  /// 注意：文件 URI 在客户端内部已是百分号编码形态（如 `%E8%8D%86`），
+  /// 直接塞进 query 会被 Dio 再编码一次变成 `%25E8`，服务端解析失败（40001 unknown uri）。
+  /// 统一在发出前解码成明文路径，由 Dio 负责唯一一次编码。
+  static Future<Map<String, dynamic>> videoQualities(String uri) async {
+    final plain = _plainUri(uri);
+
+    // 优先 POST：JSON 体不受 query 编码影响，中文路径最稳
+    try {
+      final res = await DioUtil().request<Map<String, dynamic>>(
+          '/api/v4/file/video/qualities',
+          method: DioMethod.post,
+          data: {'uri': plain});
+      final data = res['data'];
+      if (data is Map && data.isNotEmpty) {
+        return Map<String, dynamic>.from(data);
+      }
+    } catch (_) {
+      // 老服务端没有 POST 版本，继续走 GET
+    }
+
+    final res = await DioUtil().request<Map<String, dynamic>>(
+        '/api/v4/file/video/qualities',
+        method: DioMethod.get,
+        params: {'uri': plain});
+    final data = res['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
+
+  /// 请求把某个档位转码成 HLS（幂等，重复调用只返回当前进度）
+  static Future<Map<String, dynamic>> requestTranscode(
+      String uri, int height) async {
+    final res = await DioUtil().request<Map<String, dynamic>>(
+        '/api/v4/file/video/transcode',
+        method: DioMethod.post,
+        data: {'uri': _plainUri(uri), 'height': height});
+    final data = res['data'];
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
+
+  /// 把内部编码过的 URI 还原成明文路径；已解码的不受影响。
+  /// 解码失败（路径里有非法百分号转义）时原样返回，绝不能因此让请求发不出去。
+  static String _plainUri(String uri) {
+    var current = uri;
+    for (var i = 0; i < 2; i++) {
+      try {
+        final decoded = Uri.decodeFull(current);
+        if (decoded == current) break;
+        current = decoded;
+      } catch (_) {
+        break;
+      }
+    }
+    return current;
+  }
+
   static Future<Map<String, dynamic>> listFiles(String uri,
       {int page = 0,
       int pageSize = 100,

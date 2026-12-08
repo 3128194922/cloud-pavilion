@@ -27,6 +27,10 @@ void main() {
 
 /// 异步启动流程：初始化各插件/本地状态后返回要 runApp 的根 Widget。
 Future<Widget> bootstrap() async {
+  // 应用默认竖屏：AndroidManifest 不再硬锁方向（视频全屏需要运行时旋转能力），
+  // 统一在这里锁竖屏；全屏播放页会临时解锁，退出时恢复
+  await SystemChrome.setPreferredOrientations(
+      const [DeviceOrientation.portraitUp]);
   // 音频后台播放：注册系统媒体通知栏（Android 前台服务 / iOS 后台音频），
   // 通知栏按钮由 ReveAudioHandler 自定义（仅上一曲/播放暂停/下一曲）
   ReveAudioHandler.instance = (await AudioService.init(

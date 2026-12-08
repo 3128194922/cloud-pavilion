@@ -15,6 +15,10 @@ import 'package:cloudpavilion/page/tools/ShareSheet.dart';
 import 'package:cloudpavilion/util/DownloadManager.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
 import 'package:cloudpavilion/util/unlockDelete.dart';
+import 'package:cloudpavilion/page/preview/VideoFullscreenPage.dart';
+import 'package:cloudpavilion/page/preview/VideoQualityHelper.dart';
+import 'package:cloudpavilion/page/preview/BufferingIndicator.dart';
+import 'package:cloudpavilion/page/preview/StreamSeekBar.dart';
 import 'package:video_player/video_player.dart';
 
 /// 文件在线预览页（图片 / 视频 / 文本；音频由 AudioPlayerPage 处理）
@@ -132,12 +136,21 @@ class _PreviewPageState extends State<PreviewPage> {
     _videoController?.dispose();
     _videoController = null;
     _dragValue = null;
+    _qualityLabel = '原画';
     if (!_isVideo) return;
+    _refreshQualities();
     _urlOf(_current.path).then((url) {
       if (!mounted) return;
       _videoController = VideoPlayerController.networkUrl(Uri.parse(url));
       _videoController!.initialize().then((_) {
         if (!mounted) return;
+        // 原画：用文件大小 / 时长换算码率，供缓冲速度估算
+        final dur = _videoController!.value.duration.inMilliseconds;
+        if (dur > 0 && _current.size > 0) {
+          _bitrateBps = _current.size / (dur / 1000.0);
+        } else {
+          _bitrateBps = 0;
+        }
         setState(() {});
         _videoController!.play();
       }).catchError((_) {});
@@ -165,6 +178,8 @@ class _PreviewPageState extends State<PreviewPage> {
       _mdMode = _mdSplit;
     });
     try {
+      // 编辑前强制取新直链，避免沿用旧实体 URL 读到旧内容
+      _urls.remove(_current.path);
       final url = await _urlOf(_current.path);
       final r = await Dio().get(url,
           options: Options(responseType: ResponseType.plain,
@@ -188,8 +203,10 @@ class _PreviewPageState extends State<PreviewPage> {
           .showSnackBar(appSnack('保存失败：$e'));
       return;
     }
-    // 服务端返回成功不代表内容已落到磁盘，必须回读比对：
-    // Cloudreve v4 的 PUT /file/content 会返回 200，但直链/CDN 可能仍给旧内容。
+    // Cloudreve 的直链按「文件实体」签发：保存后文件已换成新实体，
+    // 旧直链永远返回旧内容。必须先失效缓存/页面 URL，再回读校验。
+    FileApi.invalidateUrlCache(uri);
+    _urls.remove(uri);
     final verified = await _verifySavedContent(uri, content);
     if (!mounted) return;
     if (!verified) {
@@ -197,36 +214,38 @@ class _PreviewPageState extends State<PreviewPage> {
           appSnack('已提交，但回读内容不一致，请退出重进确认'));
       return;
     }
-    // 直链缓存必须失效，否则返回预览仍读旧 URL 的旧内容
-    FileApi.invalidateUrlCache(uri);
     ScaffoldMessenger.of(context).showSnackBar(appSnack('已保存'));
     _exitEdit();
   }
 
-  /// 回读远端内容与本地文本比对（忽略行尾 CRLF 差异）
+  /// 回读远端内容与本地文本比对（忽略行尾 CRLF 差异）。
+  /// 保存后实体切换可能有毫秒级延迟，最多重试 3 次，每次强制刷新直链。
   Future<bool> _verifySavedContent(String uri, String expected) async {
-    try {
-      final url = await FileApi.getDownloadUrl(uri, download: false);
-      final r = await Dio().get(url,
-          options: Options(responseType: ResponseType.plain,
-              headers: {'Cache-Control': 'no-cache'}));
-      final remote = (r.data?.toString() ?? '')
-          .replaceAll('\r\n', '\n')
-          .trimRight();
-      final local = expected.replaceAll('\r\n', '\n').trimRight();
-      if (remote != local) {
-        // 打印差异摘要，便于用 logcat 定位是「根本没写」还是「编码/换行差异」
-        debugPrint('[save-verify] mismatch uri=$uri '
+    final local = expected.replaceAll('\r\n', '\n').trimRight();
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        FileApi.invalidateUrlCache(uri);
+        _urls.remove(uri);
+        final url = await FileApi.getDownloadUrl(uri, download: false);
+        final r = await Dio().get(url,
+            options: Options(responseType: ResponseType.plain,
+                headers: {'Cache-Control': 'no-cache'}));
+        final remote = (r.data?.toString() ?? '')
+            .replaceAll('\r\n', '\n')
+            .trimRight();
+        if (remote == local) return true;
+        debugPrint('[save-verify] attempt=$attempt mismatch uri=$uri '
             'remoteLen=${remote.length} localLen=${local.length}');
-        debugPrint('[save-verify] remoteHead=${remote.length > 60 ? remote.substring(0, 60) : remote}');
-        debugPrint('[save-verify] localHead=${local.length > 60 ? local.substring(0, 60) : local}');
-        return false;
+        debugPrint(
+            '[save-verify] remoteHead=${remote.length > 60 ? remote.substring(0, 60) : remote}');
+        debugPrint(
+            '[save-verify] localHead=${local.length > 60 ? local.substring(0, 60) : local}');
+      } catch (e) {
+        debugPrint('[save-verify] attempt=$attempt error uri=$uri $e');
       }
-      return true;
-    } catch (e) {
-      debugPrint('[save-verify] error uri=$uri $e');
-      return false;
+      await Future.delayed(const Duration(milliseconds: 300));
     }
+    return false;
   }
 
   /// 下载当前文件
@@ -573,9 +592,19 @@ class _PreviewPageState extends State<PreviewPage> {
     }
     // 图片页已自带点击切换沉浸，其余类型统一包裹点击手势
     if (_imageExts.contains(ext)) return child;
+    final isVideo = _videoExts.contains(ext);
+    double? tapX;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => _setImmersive(!_immersive),
+      // 视频：双击左半屏快退 15s、右半屏快进 15s
+      onDoubleTapDown: isVideo ? (d) => tapX = d.localPosition.dx : null,
+      onDoubleTap: isVideo
+          ? () {
+              final w = MediaQuery.of(context).size.width;
+              _seekInline((tapX ?? w / 2) < w / 2 ? -15 : 15);
+            }
+          : null,
       child: child,
     );
   }
@@ -604,14 +633,35 @@ class _PreviewPageState extends State<PreviewPage> {
   Widget _buildVideoPage(FileItemModel item) {
     final c = _videoController;
     if (item.path != _current.path || c == null || !c.value.isInitialized) {
+      if (item.path == _current.path && c != null) {
+        // 初始化中：中心显示缓冲速度
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            const ColoredBox(color: Colors.black),
+            BufferingIndicator(controller: c, bytesPerSecond: _bitrateBps, compact: true),
+          ],
+        );
+      }
       return const Center(child: CircularProgressIndicator());
     }
     // 视频铺满内容底层，不叠加任何控件；控制胶囊位于底部浮层组中
-    return Center(
-      child: AspectRatio(
-        aspectRatio: c.value.aspectRatio,
-        child: VideoPlayer(c),
-      ),
+    // 缓冲 / 卡顿时中心叠加下载速度
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Center(
+          child: AspectRatio(
+            aspectRatio: c.value.aspectRatio,
+            child: VideoPlayer(c),
+          ),
+        ),
+        BufferingIndicator(
+          controller: c,
+          bytesPerSecond: _bitrateBps,
+          compact: false,
+        ),
+      ],
     );
   }
 
@@ -638,6 +688,7 @@ class _PreviewPageState extends State<PreviewPage> {
                 final maxMs = value.duration.inMilliseconds > 0
                     ? value.duration.inMilliseconds.toDouble()
                     : 1.0;
+                final availMs = value.duration.inMilliseconds;
                 final curMs = (_dragValue ??
                         value.position.inMilliseconds.toDouble())
                     .clamp(0.0, maxMs);
@@ -657,28 +708,17 @@ class _PreviewPageState extends State<PreviewPage> {
                           style: const TextStyle(
                               fontSize: 11, color: Colors.white)),
                       Expanded(
-                        child: SliderTheme(
-                          data: SliderThemeData(
-                            trackHeight: 2,
-                            activeTrackColor: Colors.white,
-                            inactiveTrackColor:
-                                Colors.white.withValues(alpha: 0.25),
-                            thumbColor: Colors.white,
-                            thumbShape: const RoundSliderThumbShape(
-                                enabledThumbRadius: 5),
-                            overlayShape: SliderComponentShape.noOverlay,
-                          ),
-                          child: Slider(
-                            value: curMs,
-                            max: maxMs,
-                            onChanged: (v) =>
-                                setState(() => _dragValue = v),
-                            onChangeEnd: (v) {
-                              c.seekTo(
-                                  Duration(milliseconds: v.round()));
-                              setState(() => _dragValue = null);
-                            },
-                          ),
+                        child: StreamSeekBar(
+                          positionMs: curMs,
+                          totalMs: maxMs,
+                          availableMs: availMs.toDouble(),
+                          onChanged: (v) =>
+                              setState(() => _dragValue = v),
+                          onChangeEnd: (v) {
+                            // 惰性分片：任意位置都能即时转，不必限制在已转区间
+                            c.seekTo(Duration(milliseconds: v.round()));
+                            setState(() => _dragValue = null);
+                          },
                         ),
                       ),
                       Text(_fmt(value.duration),
@@ -690,6 +730,14 @@ class _PreviewPageState extends State<PreviewPage> {
                             ? Icons.volume_up
                             : Icons.volume_off,
                         onTap: _toggleVolume,
+                      ),
+                      if (_isVideo) ...[
+                        const SizedBox(width: 2),
+                        _qualityChip(),
+                      ],
+                      _ctrlIconButton(
+                        icon: Icons.fullscreen,
+                        onTap: _openFullscreen,
                       ),
                     ],
                   ),
@@ -714,6 +762,180 @@ class _PreviewPageState extends State<PreviewPage> {
       constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
       visualDensity: VisualDensity.compact,
     );
+  }
+
+  /// 画质切换入口（显示当前档位，如「原画」「720p」）
+  Widget _qualityChip() {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _openQualitySheet,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.16),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(
+          _qualityLabel,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 预览页内视频双击快进 / 快退（秒），边界收敛
+  void _seekInline(int seconds) {
+    final c = _videoController;
+    if (c == null || !c.value.isInitialized) return;
+    final target = c.value.position + Duration(seconds: seconds);
+    final clamped = target < Duration.zero
+        ? Duration.zero
+        : (target > c.value.duration ? c.value.duration : target);
+    c.seekTo(clamped);
+  }
+
+  // ---------------- 画质 ----------------
+
+  String _qualityLabel = '原画';
+
+  /// 惰性分片模式下 playlist 自带完整时长，播放器的 duration 就是真实总长，
+  /// 不再需要客户端伪造总时长或缓存区间。
+
+  /// 当前播放流的平均码率（字节/秒），用于换算缓冲速度
+  double _bitrateBps = 0;
+
+  /// 档位对应的目标码率（字节/秒）
+  double _bitrateForHeight(int height) {
+    switch (height) {
+      case 1080:
+        return 4800 * 1000 / 8;
+      case 720:
+        return 2800 * 1000 / 8;
+      case 480:
+        return 1400 * 1000 / 8;
+      case 360:
+        return 800 * 1000 / 8;
+      default:
+        return 0;
+    }
+  }
+
+  Future<void> _refreshQualities() async {
+    if (!_isVideo) return;
+    // 提前拉一次，点开画质面板时可以直接出列表
+    final data = await VideoQualityHelper.fetch(_current.path);
+    if (!mounted || data.isEmpty) return;
+  }
+
+
+  Future<void> _openQualitySheet() async {
+    final data = await VideoQualityHelper.fetch(_current.path);
+    if (!mounted) return;
+    if (data.isEmpty) {
+      await VideoQualityHelper.showError(
+        context,
+        VideoQualityHelper.lastError.isEmpty
+            ? '服务端没有返回画质数据'
+            : VideoQualityHelper.lastError,
+      );
+      return;
+    }
+
+    final picked = await VideoQualityHelper.pick(
+      context,
+      data,
+      currentLabel: _qualityLabel,
+    );
+    if (picked == null || !mounted) return;
+    final label = picked['label']?.toString() ?? '';
+    if (label == _qualityLabel) return;
+    await _switchQuality(picked);
+  }
+
+  Future<void> _switchQuality(Map<String, dynamic> item) async {
+    final c = _videoController;
+    if (c == null || !c.value.isInitialized) return;
+    final position = c.value.position;
+    final playing = c.value.isPlaying;
+    final duration = c.value.duration;
+
+    try {
+      final ready = await VideoQualityHelper.ensureReady(
+        context,
+        _current.path,
+        item,
+      );
+      final url = ready?['url']?.toString() ?? '';
+      if (url.isEmpty) {
+        throw Exception('没有拿到播放地址');
+      }
+      final next = await VideoQualityHelper.buildController(
+        url,
+        position: position,
+        play: playing,
+        clampTo: duration,
+      );
+      if (!mounted) {
+        await next.dispose();
+        return;
+      }
+      final old = _videoController;
+      final h = (ready?['height'] as num?)?.toInt() ?? 0;
+      setState(() {
+        _videoController = next;
+        _qualityLabel =
+            ready?['label']?.toString() ?? item['label']?.toString() ?? '原画';
+        _bitrateBps = h > 0 ? _bitrateForHeight(h) : 0;
+      });
+      await old?.dispose();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('切换画质失败：$e')),
+        );
+      }
+    }
+  }
+
+  /// 进入全屏播放（横竖屏自由旋转、进度条可锁定）
+  Future<void> _openFullscreen() async {
+    final c = _videoController;
+    if (c == null || !c.value.isInitialized) return;
+    // 全屏页自行管理系统 UI 与方向，返回后这里只需刷新一次状态
+    await Navigator.of(context).push(
+      PageRouteBuilder(
+        opaque: true,
+        pageBuilder: (_, __, ___) => VideoFullscreenPage(
+          controller: c,
+          title: _current.name,
+          uri: _current.path,
+          initialQualityLabel: _qualityLabel,
+          bitrateBps: _bitrateBps,
+          onQualityChanged: (next, label) {
+            // 全屏页切了画质：这里接管新控制器并回收旧的
+            final old = _videoController;
+            if (!mounted) {
+              old?.dispose();
+              return;
+            }
+            setState(() {
+              _videoController = next;
+              _qualityLabel = label;
+            });
+            if (old != null && old != next) old.dispose();
+          },
+        ),
+        transitionsBuilder: (_, animation, __, child) =>
+            FadeTransition(opacity: animation, child: child),
+        transitionDuration: const Duration(milliseconds: 200),
+      ),
+    );
+    if (!mounted) return;
+    setState(() {});
   }
 
   /// 视频音量静音 / 恢复（记住切换前音量）

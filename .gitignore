@@ -35,3 +35,6 @@ android/.kotlin/
 .flutter-plugins
 .flutter-plugins-dependencies
 
+
+# 本地备份文件
+*.bak-hermes

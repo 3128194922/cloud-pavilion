@@ -11,6 +11,7 @@ import 'package:cloudpavilion/config/SlideUpPageRoute.dart';
 import 'package:cloudpavilion/enums/FileType.dart';
 import 'package:cloudpavilion/page/index/SecurityPage.dart';
 import 'package:cloudpavilion/page/index/shares.dart';
+import 'package:cloudpavilion/page/tools/NetworkSpeedTestPage.dart';
 import 'package:cloudpavilion/page/login/users.dart';
 import 'package:cloudpavilion/util/AppCache.dart';
 import 'package:cloudpavilion/util/AudioPlayerService.dart';
@@ -263,6 +264,17 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
               onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const SharesPage()),
+              ),
+            ),
+            SettingRow(
+              icon: Icons.speed_outlined,
+              iconColor: AppColors.info,
+              iconBg: AppColors.infoBg,
+              label: '网络测速',
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const NetworkSpeedTestPage()),
               ),
             ),
           ],
