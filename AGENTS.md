@@ -35,3 +35,22 @@ export PUB_HOSTED_URL="https://pub.flutter-io.cn"
 - 云端根目录 URI 用 `FileApi.myRootUri`（`cloudreve://my`），不要用 `/`。
 - 视频全屏页 `lib/page/preview/VideoFullscreenPage.dart`；普通预览页 `lib/page/preview/PreviewPage.dart`。
 - 应用默认竖屏在 `main.dart` 的 `bootstrap()` 锁定；`AndroidManifest.xml` 里不要再加 `screenOrientation="portrait"`，否则全屏页无法旋转。
+
+## 代码同步到 GitHub（强制规则）
+
+本仓库远端：`https://github.com/3128194922/cloud-pavilion`（默认分支 `main`）。
+**每次改动源码后必须立即提交并推送**，不允许长期留在工作区。
+
+```bash
+cd D:/work/cloudreve-app
+git config core.quotepath false      # 必需：仓库内有中文文件名（assets/icon/云阁.png）
+git add -A
+git commit -m "<scope>: <描述>"
+REPO=3128194922/cloud-pavilion BRANCH=main node tools/push_api.js "<提交说明>"
+```
+
+注意：
+- 本机 `git push` 走 HTTPS 常被 reset（exit 128），一律用 `tools/push_api.js` 走 REST API。
+- 推送后必须看输出里的 `verify: files=N mismatch=0`；mismatch 不为 0 说明没同步干净。
+- 本地分支名必须与远端一致（`main`），否则脚本取 ref 会 404。
+- `*.bak-hermes` 是本机备份，已加入 `.gitignore`，不要提交。
