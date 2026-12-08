@@ -8,7 +8,7 @@ class VideoTrackMenus {
   static Future<SubtitleMenuOption?> pickSubtitle(
     BuildContext context, {
     required List<VideoSubtitleTrack> tracks,
-    required int? selectedTrackId,
+    required String? selectedTrackId,
   }) {
     final options = VideoTrackHelper.subtitleMenu(tracks);
     if (options.isEmpty) return Future.value();

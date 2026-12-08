@@ -119,4 +119,24 @@ class InitialQualityPlan {
     }
     return null;
   }
+
+  /// 最高的可播转码档（不含原画）。原画解不了时用它兜底，例如 10bit 片源。
+  static Map<String, dynamic>? bestPlayable(Map<String, dynamic> data) {
+    Map<String, dynamic>? best;
+    var bestHeight = -1;
+    for (final raw in (data['qualities'] as List?) ?? const []) {
+      if (raw is! Map) continue;
+      if (raw['id']?.toString() == 'source') continue;
+      final status = raw['status']?.toString() ?? '';
+      final url = raw['url']?.toString() ?? '';
+      if (status != 'ready' && status != 'streaming') continue;
+      if (url.isEmpty) continue;
+      final height = (raw['height'] as num?)?.toInt() ?? 0;
+      if (height > bestHeight) {
+        bestHeight = height;
+        best = Map<String, dynamic>.from(raw);
+      }
+    }
+    return best;
+  }
 }

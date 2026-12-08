@@ -4,7 +4,9 @@ import 'package:cloudpavilion/util/SpUtils.dart';
 
 /// One WebVTT subtitle track returned by `qualities.subtitle_tracks`.
 class VideoSubtitleTrack {
-  final int id;
+  /// Server ids are opaque strings: embedded tracks use `s<stream>` and
+  /// external files use `e<index>`, so this must never be cast to a number.
+  final String id;
   final String language;
   final String name;
   final String format;
@@ -22,10 +24,10 @@ class VideoSubtitleTrack {
 
   static VideoSubtitleTrack? fromMap(dynamic raw) {
     if (raw is! Map) return null;
-    final id = (raw['id'] as num?)?.toInt();
+    final id = raw['id']?.toString().trim() ?? '';
     final url = raw['url']?.toString().trim() ?? '';
     final format = raw['format']?.toString().trim().toLowerCase() ?? '';
-    if (id == null || url.isEmpty) return null;
+    if (id.isEmpty || url.isEmpty) return null;
     if (format.isNotEmpty && format != 'vtt') return null;
     final language = raw['language']?.toString().trim() ?? '';
     final name = raw['name']?.toString().trim() ?? '';
@@ -102,7 +104,7 @@ class VideoTrackCatalog {
   bool get hasSubtitles => subtitles.isNotEmpty;
   bool get hasMultipleAudio => audio.length > 1;
 
-  VideoSubtitleTrack? subtitleById(int? id) {
+  VideoSubtitleTrack? subtitleById(String? id) {
     if (id == null) return null;
     for (final track in subtitles) {
       if (track.id == id) return track;
@@ -198,18 +200,19 @@ class VideoTrackPrefs {
   static String entryKey(String site, String uri) =>
       '${site.isEmpty ? 'default' : site}|$uri';
 
-  static Future<int?> subtitleTrackId({
+  static Future<String?> subtitleTrackId({
     required String site,
     required String uri,
   }) async {
     final values = await _load();
-    return (values[entryKey(site, uri)] as num?)?.toInt();
+    final id = values[entryKey(site, uri)]?.toString().trim() ?? '';
+    return id.isEmpty ? null : id;
   }
 
   static Future<void> setSubtitleTrackId({
     required String site,
     required String uri,
-    required int trackId,
+    required String trackId,
   }) async {
     final values = await _load();
     values[entryKey(site, uri)] = trackId;

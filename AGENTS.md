@@ -54,3 +54,24 @@ REPO=3128194922/cloud-pavilion BRANCH=main node tools/push_api.js "<提交说明
 - 推送后必须看输出里的 `verify: files=N mismatch=0`；mismatch 不为 0 说明没同步干净。
 - 本地分支名必须与远端一致（`main`），否则脚本取 ref 会 404。
 - `*.bak-hermes` 是本机备份，已加入 `.gitignore`，不要提交。
+
+## 构建坑（必看）
+
+`flutter build apk` 必须带镜像变量，否则 Gradle 会直连 `download.flutter.io`（64.233.x.x:443）拉 engine 依赖并**无限期卡住**（日志停在 "Font asset tree-shaken" 之后，java 进程 CPU 不再增长）：
+
+```bash
+export JAVA_HOME="C:/APP/jdk21/jdk-21.0.13.1+2"
+export FLUTTER_STORAGE_BASE_URL="https://storage.flutter-io.cn"
+export PUB_HOSTED_URL="https://pub.flutter-io.cn"
+/d/Android/flutter344-sdk/flutter/bin/flutter.bat build apk --release --no-pub
+```
+
+诊断方法：卡住时 `netstat -ano | grep <java_pid>` 若看到 64.233.*:443 就是这个问题；用 `jstack` 会看到 Execution worker 阻塞在 `NioSocketImpl.timedRead`。
+
+不能用 `gradlew assembleRelease --offline` 绕过：离线态拿不到 `io.flutter:*-release` 的 engine 产物（flutter 工具负责铺这些依赖），会报 `No cached version available for offline mode`。
+
+## 片源兼容
+
+- 10bit 片源（H.264 High 10 / HEVC Main 10 / yuv420p10le、p010）安卓硬解不了，MediaCodec 初始化直接失败（logcat：`Video player had error 10.k`）。
+- 服务端 `qualities` 已返回 `source_playable` / `source_reason`，客户端在原画初始化失败或运行中 `hasError` 时自动切到最高可播转码档（`InitialQualityPlan.bestPlayable`），只重试一次。
+- 字幕轨 id 是字符串（`s<流索引>` / `e<序号>`），**不能**按 num 强转，否则 `type 'String' is not a subtype of type 'num?'`。

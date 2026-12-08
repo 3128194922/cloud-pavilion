@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
+import 'package:cloudpavilion/page/preview/InitialQualityPlan.dart';
 import 'package:cloudpavilion/page/preview/VideoSubtitleLoader.dart';
 import 'package:cloudpavilion/page/preview/VideoTrackHelper.dart';
 
@@ -70,12 +71,12 @@ WEBVTT
   });
 
   group('字幕菜单', () {
-    VideoSubtitleTrack track(int id, String name) => VideoSubtitleTrack(
+    VideoSubtitleTrack track(String id, String name) => VideoSubtitleTrack(
           id: id,
-          language: id == 1 ? 'zh-Hans' : 'zh-Hant',
+          language: id == 's1' ? 'zh-Hans' : 'zh-Hant',
           name: name,
           format: 'vtt',
-          isDefault: id == 1,
+          isDefault: id == 's1',
           url: 'https://cdn.example/subtitle/$id.vtt',
         );
 
@@ -85,8 +86,8 @@ WEBVTT
 
     test('2 条时含 SC / TC 与关闭', () {
       final menu = VideoTrackHelper.subtitleMenu([
-        track(1, 'SC'),
-        track(2, 'TC'),
+        track('s1', 'SC'),
+        track('s2', 'TC'),
       ]);
 
       expect(menu.map((option) => option.label), ['SC', 'TC', '关闭']);
@@ -161,12 +162,12 @@ WEBVTT
       await VideoTrackPrefs.setSubtitleTrackId(
         site: site,
         uri: uri,
-        trackId: -2,
+        trackId: 's2',
       );
 
       expect(
         await VideoTrackPrefs.subtitleTrackId(site: site, uri: uri),
-        -2,
+        's2',
       );
       expect(
         await VideoTrackPrefs.subtitleTrackId(
@@ -182,6 +183,58 @@ WEBVTT
         ),
         isNull,
       );
+    });
+  });
+
+  group('字幕轨 id 兼容服务端字符串', () {
+    test('字符串 id 不再抛 num 转换异常', () {
+      final track = VideoSubtitleTrack.fromMap(<String, dynamic>{
+        'id': 's2',
+        'name': 'SC',
+        'url': 'https://pan.example.com/sub.vtt',
+        'format': 'vtt',
+      });
+      expect(track, isNotNull);
+      expect(track!.id, 's2');
+      expect(track.displayName, 'SC');
+    });
+
+    test('数字 id 与缺省字段也能解析', () {
+      final track = VideoSubtitleTrack.fromMap(<String, dynamic>{
+        'id': 3,
+        'url': 'https://pan.example.com/a.vtt',
+      });
+      expect(track!.id, '3');
+      expect(track.name, '字幕 3');
+    });
+
+    test('缺少 id 或 url 直接丢弃', () {
+      expect(VideoSubtitleTrack.fromMap(<String, dynamic>{'id': 's1'}), isNull);
+      expect(VideoSubtitleTrack.fromMap(<String, dynamic>{'url': 'x'}), isNull);
+    });
+  });
+
+  group('原画解不了时的降级档选择', () {
+    test('跳过原画与不可播档位，取最高可播', () {
+      final data = <String, dynamic>{
+        'qualities': [
+          {'id': 'source', 'label': '原画', 'height': 1080, 'status': 'ready', 'url': 'https://a/raw.mkv'},
+          {'id': '1080p', 'label': '1080p', 'height': 1080, 'status': 'failed', 'url': ''},
+          {'id': '720p', 'label': '720p', 'height': 720, 'status': 'ready', 'url': 'https://a/720.m3u8'},
+          {'id': '480p', 'label': '480p', 'height': 480, 'status': 'streaming', 'url': 'https://a/480.m3u8'},
+        ],
+      };
+      final best = InitialQualityPlan.bestPlayable(data);
+      expect(best?['label'], '720p');
+    });
+
+    test('没有可播档位时返回 null', () {
+      final data = <String, dynamic>{
+        'qualities': [
+          {'id': 'source', 'label': '原画', 'status': 'ready', 'url': 'https://a/raw.mkv'},
+        ],
+      };
+      expect(InitialQualityPlan.bestPlayable(data), isNull);
     });
   });
 

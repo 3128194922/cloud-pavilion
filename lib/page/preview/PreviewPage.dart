@@ -75,6 +75,10 @@ class _PreviewPageState extends State<PreviewPage> {
   /// 播放失败原因（初始化失败或运行中 hasError），非空时显示错误页
   String? _videoError;
 
+  /// 原画解不了时（10bit/HEVC10 等）自动降级到转码档，只尝试一次
+  bool _tierFallbackTried = false;
+  String? _pendingFallbackLabel;
+
   /// 画质清单获取失败原因（不影响播放，只影响面板提示）
   String _qualityError = '';
 
@@ -240,6 +244,8 @@ class _PreviewPageState extends State<PreviewPage> {
     _qualityError = '';
     _videoError = null;
     _bitrateBps = 0;
+    // 兜底重放时不要清零，否则降级再失败会无限重试
+    if (_pendingFallbackLabel == null) _tierFallbackTried = false;
     if (!_isVideo) {
       if (mounted) setState(() {});
       return;
@@ -249,7 +255,8 @@ class _PreviewPageState extends State<PreviewPage> {
     final uri = item.path;
     if (mounted) setState(() {}); // 进入 loading（控制器为 null）
 
-    final preferred = await VideoPrefs.getDefaultQuality();
+    final preferred = _pendingFallbackLabel ?? await VideoPrefs.getDefaultQuality();
+    _pendingFallbackLabel = null;
     if (!mounted || session != _videoSession) return;
 
     // 自动下一集时已预取过的决策直接复用，避免重复拉清单 / 直链
@@ -311,6 +318,8 @@ class _PreviewPageState extends State<PreviewPage> {
     } catch (e) {
       await controller.dispose();
       if (!mounted || session != _videoSession) return;
+      // 10bit / 特殊编码的片子，原画硬解会失败：自动换到最高转码档再试一次
+      if (await _tryTierFallback(uri)) return;
       setState(() => _videoError = _describePlaybackError(e));
       return;
     }
@@ -510,6 +519,8 @@ class _PreviewPageState extends State<PreviewPage> {
       final text = v.errorDescription?.trim() ?? '';
       final msg = text.isEmpty ? '视频解码失败，可能是格式不受支持' : text;
       if (_videoError != msg) setState(() => _videoError = msg);
+      // 运行中解码失败（例如切到 10bit 片源）：同样给一次自动降级机会
+      _tryTierFallback(_current.path);
       return;
     }
     if (v.isPlaying) {
@@ -1436,6 +1447,32 @@ class _PreviewPageState extends State<PreviewPage> {
     final label = picked['label']?.toString() ?? '';
     if (label == _qualityLabel) return;
     await _switchQuality(picked);
+  }
+
+  /// 原画解码失败时，自动切到能播的最高转码档（只试一次）。
+  /// 返回 true 表示已重新发起播放，调用方不要再显示错误页。
+  Future<bool> _tryTierFallback(String uri) async {
+    if (_tierFallbackTried || !mounted) return false;
+    if (_qualityLabel != '原画') return false;
+    _tierFallbackTried = true;
+    try {
+      final result = await VideoQualityHelper.load(uri);
+      final target = InitialQualityPlan.bestPlayable(result.data);
+      final label = target?['label']?.toString() ?? '';
+      if (target == null || label.isEmpty) return false;
+      if (!mounted) return false;
+      _pendingFallbackLabel = label;
+      setState(() => _videoError = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('原画编码本机无法解码，已自动切换到 $label')),
+      );
+      debugPrint('[video] source decode failed, fallback=$label');
+      await _setupVideo();
+      return true;
+    } catch (e) {
+      debugPrint('[video] tier fallback failed: $e');
+      return false;
+    }
   }
 
   Future<void> _switchQuality(Map<String, dynamic> item) async {
