@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
 import 'package:cloudpavilion/api/FileApi.dart';
+import 'package:cloudpavilion/page/preview/InitialQualityPlan.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
 import 'package:cloudpavilion/util/TokenManager.dart';
 import 'package:cloudpavilion/util/VideoQualityCache.dart';
@@ -110,17 +111,27 @@ class VideoQualityHelper {
   static List<Map<String, dynamic>> options(Map<String, dynamic> data) {
     final list = <Map<String, dynamic>>[];
     final sourceUrl = data['source_url']?.toString() ?? '';
+    final masterUrl = data['master_url']?.toString().trim() ?? '';
     final srcHeight = (data['height'] as num?)?.toInt() ?? 0;
     final sourceUsable = sourceUrl.isNotEmpty;
+    if (masterUrl.isNotEmpty) {
+      list.add({
+        'id': 'auto',
+        'label': InitialQualityPlan.automaticLabel,
+        'height': srcHeight,
+        'status': 'ready',
+        'url': masterUrl,
+        'note': '按网络自动选择清晰度',
+      });
+    }
     list.add({
       'id': 'source',
-      'label': '原画',
+      'label': InitialQualityPlan.sourceLabel,
       'height': srcHeight,
       'status': sourceUsable ? 'ready' : 'unavailable',
       'url': sourceUrl,
-      'note': sourceUsable
-          ? (srcHeight > 0 ? '$srcHeight P' : '源文件')
-          : '源文件直链不可用',
+      'note':
+          sourceUsable ? (srcHeight > 0 ? '$srcHeight P' : '源文件') : '源文件直链不可用',
       'disabled': !sourceUsable,
     });
     for (final raw in (data['qualities'] as List?) ?? const []) {
@@ -163,8 +174,7 @@ class VideoQualityHelper {
                           fontWeight: FontWeight.w600)),
                 ),
               ),
-              for (final item in list)
-                _pickTile(ctx, item, currentLabel),
+              for (final item in list) _pickTile(ctx, item, currentLabel),
               const SizedBox(height: 8),
             ],
           ),
@@ -193,9 +203,8 @@ class VideoQualityHelper {
         style: TextStyle(
           color: color,
           fontSize: 14,
-          fontWeight: selected && !disabled
-              ? FontWeight.w600
-              : FontWeight.normal,
+          fontWeight:
+              selected && !disabled ? FontWeight.w600 : FontWeight.normal,
         ),
       ),
       subtitle: Text(
@@ -417,8 +426,8 @@ class _TranscodeDialog extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(value <= 0 ? '准备中…' : '$value%',
-                      style: const TextStyle(
-                          color: Colors.white70, fontSize: 12)),
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 12)),
                 ],
               ),
             ),

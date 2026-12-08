@@ -67,7 +67,7 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
   }
 
   /// 在线视频默认画质（本地偏好）
-  String _defaultQuality = '原画';
+  String _defaultQuality = VideoPrefs.automatic;
 
   Future<void> _loadDefaultQuality() async {
     final q = await VideoPrefs.getDefaultQuality();
@@ -110,9 +110,8 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
                             fontWeight: FontWeight.w600,
                             color: AppColors.ink)),
                     const Spacer(),
-                    Text('首次打开自动切换',
-                        style:
-                            TextStyle(fontSize: 12, color: AppColors.ink3)),
+                    Text('新打开视频时生效',
+                        style: TextStyle(fontSize: 12, color: AppColors.ink3)),
                   ],
                 ),
               ),
@@ -124,16 +123,28 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
                         horizontal: 18, vertical: 13),
                     child: Row(
                       children: [
-                        Text(q,
-                            style: TextStyle(
-                                fontSize: 14.5,
-                                color: q == _defaultQuality
-                                    ? AppColors.primary
-                                    : AppColors.ink,
-                                fontWeight: q == _defaultQuality
-                                    ? FontWeight.w600
-                                    : FontWeight.normal)),
-                        const Spacer(),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(q,
+                                  style: TextStyle(
+                                      fontSize: 14.5,
+                                      color: q == _defaultQuality
+                                          ? AppColors.primary
+                                          : AppColors.ink,
+                                      fontWeight: q == _defaultQuality
+                                          ? FontWeight.w600
+                                          : FontWeight.normal)),
+                              if (q == VideoPrefs.automatic)
+                                Text(
+                                  '按当前网络在可用清晰度之间自动切换',
+                                  style: TextStyle(
+                                      fontSize: 11.5, color: AppColors.ink3),
+                                ),
+                            ],
+                          ),
+                        ),
                         if (q == _defaultQuality)
                           Icon(Icons.check, size: 18, color: AppColors.primary),
                       ],
@@ -143,8 +154,9 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
                 child: Text(
-                  '选「原画」则不自动切换；非原画档位由服务端边播边转，拖动和暂停后继续都不会重新等待。',
-                  style: TextStyle(fontSize: 11.5, color: AppColors.ink3, height: 1.5),
+                  '「自动」需要服务端提供 HLS master，不支持时回退原画；固定档位始终播放该档 playlist。',
+                  style: TextStyle(
+                      fontSize: 11.5, color: AppColors.ink3, height: 1.5),
                 ),
               ),
             ],
@@ -163,8 +175,7 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
     final size = await AppCache.totalCacheSize();
     if (!mounted) return;
     if (size <= 0) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(appSnack('当前没有可清理的缓存'));
+      ScaffoldMessenger.of(context).showSnackBar(appSnack('当前没有可清理的缓存'));
       return;
     }
     final confirmed = await showAppConfirm(
@@ -244,8 +255,7 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
             if (_total > 1)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding:
-                      const EdgeInsets.fromLTRB(pagePad, 16, pagePad, 0),
+                  padding: const EdgeInsets.fromLTRB(pagePad, 16, pagePad, 0),
                   child: CapacityCard(
                     key: ValueKey('capacity-$_replayTick'),
                     usedBytes: _used,
@@ -256,8 +266,7 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
               ),
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(
-                    pagePad, 20, pagePad, 0),
+                padding: const EdgeInsets.fromLTRB(pagePad, 20, pagePad, 0),
                 child: _buildSettings(),
               ),
             ),
@@ -367,8 +376,7 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
               label: '网络测速',
               onTap: () => Navigator.push(
                 context,
-                MaterialPageRoute(
-                    builder: (_) => const NetworkSpeedTestPage()),
+                MaterialPageRoute(builder: (_) => const NetworkSpeedTestPage()),
               ),
             ),
             SettingRow(
@@ -614,8 +622,7 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
     AuthState.isLoggedIn.value = false;
     // 跳转路由（登出流程含多个 await，页面可能已销毁）
     if (!mounted) return;
-    Navigator.pushNamedAndRemoveUntil(
-        context, "/home", (route) => false);
+    Navigator.pushNamedAndRemoveUntil(context, "/home", (route) => false);
   }
 
   /// 保持页面状态
@@ -735,9 +742,7 @@ class _ThemeOption extends StatelessWidget {
               width: 42,
               height: 42,
               decoration: BoxDecoration(
-                color: selected
-                    ? AppColors.primarySoft
-                    : AppColors.bg,
+                color: selected ? AppColors.primarySoft : AppColors.bg,
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Icon(
@@ -758,8 +763,7 @@ class _ThemeOption extends StatelessWidget {
               ),
             ),
             if (selected)
-              Icon(Icons.check_circle,
-                  size: 20, color: AppColors.primary),
+              Icon(Icons.check_circle, size: 20, color: AppColors.primary),
           ],
         ),
       ),

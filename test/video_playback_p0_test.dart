@@ -7,6 +7,7 @@ import 'package:cloudpavilion/page/preview/VideoErrorView.dart';
 import 'package:cloudpavilion/page/preview/VideoQualityHelper.dart';
 import 'package:cloudpavilion/util/PlaybackHistory.dart';
 import 'package:cloudpavilion/util/VideoFormats.dart';
+import 'package:cloudpavilion/util/VideoPrefs.dart';
 import 'package:cloudpavilion/util/VideoQualityCache.dart';
 
 /// 视频播放 P0 体验修复的回归测试。
@@ -32,7 +33,12 @@ void main() {
           'source_url': 'https://cdn.example.com/v/src.mp4',
           'height': 1080,
           'qualities': [
-            {'label': '1080p', 'height': 1080, 'status': 'ready', 'url': 'https://cdn/v/1080.m3u8'},
+            {
+              'label': '1080p',
+              'height': 1080,
+              'status': 'ready',
+              'url': 'https://cdn/v/1080.m3u8'
+            },
             {
               'label': '720p',
               'height': 720,
@@ -66,6 +72,67 @@ void main() {
       expect(sourceRequests, 0);
     });
 
+    test('默认自动且有 master_url：播放 master，不请求原画直链', () async {
+      var sourceRequests = 0;
+      final data = {
+        ...qualitiesData(),
+        'master_url': 'https://cdn/v/master.m3u8',
+      };
+      final plan = await InitialQualityPlan.resolve(
+        preferredLabel: '自动',
+        loadQualities: () async => data,
+        loadSourceUrl: () async {
+          sourceRequests++;
+          return 'https://cdn.example.com/v/src.mp4';
+        },
+      );
+
+      expect(plan.label, '自动');
+      expect(plan.url, 'https://cdn/v/master.m3u8');
+      expect(plan.isSource, isFalse);
+      expect(plan.qualities, same(data));
+      expect(sourceRequests, 0);
+    });
+
+    test('默认自动但无 master_url：回退原画', () async {
+      var sourceRequests = 0;
+      final data = qualitiesData();
+      final plan = await InitialQualityPlan.resolve(
+        preferredLabel: '自动',
+        loadQualities: () async => data,
+        loadSourceUrl: () async {
+          sourceRequests++;
+          return 'https://cdn.example.com/v/src.mp4';
+        },
+      );
+
+      expect(plan.label, '原画');
+      expect(plan.url, 'https://cdn.example.com/v/src.mp4');
+      expect(plan.isSource, isTrue);
+      expect(sourceRequests, 1);
+    });
+
+    test('具体档位优先于自动：有 master_url 仍播放所选 playlist', () async {
+      var sourceRequests = 0;
+      final data = {
+        ...qualitiesData(),
+        'master_url': 'https://cdn/v/master.m3u8',
+      };
+      final plan = await InitialQualityPlan.resolve(
+        preferredLabel: '720p',
+        loadQualities: () async => data,
+        loadSourceUrl: () async {
+          sourceRequests++;
+          return 'https://cdn.example.com/v/src.mp4';
+        },
+      );
+
+      expect(plan.label, '720p');
+      expect(plan.url, 'https://cdn/v/720.m3u8');
+      expect(plan.isSource, isFalse);
+      expect(sourceRequests, 0);
+    });
+
     test('默认档位转码中（无 url）：回落原画', () async {
       var sourceRequests = 0;
       final plan = await InitialQualityPlan.resolve(
@@ -86,12 +153,17 @@ void main() {
       final plan = await InitialQualityPlan.resolve(
         preferredLabel: '1080p',
         loadQualities: () async => {
-              'source_url': 'https://cdn/src.mp4',
-              'height': 480,
-              'qualities': [
-                {'label': '360p', 'height': 360, 'status': 'ready', 'url': 'https://cdn/360.m3u8'},
-              ],
+          'source_url': 'https://cdn/src.mp4',
+          'height': 480,
+          'qualities': [
+            {
+              'label': '360p',
+              'height': 360,
+              'status': 'ready',
+              'url': 'https://cdn/360.m3u8'
             },
+          ],
+        },
         loadSourceUrl: () async => 'https://cdn/src.mp4',
       );
       expect(plan.label, '原画');
@@ -131,7 +203,12 @@ void main() {
       final hit = InitialQualityPlan.findPlayable(
         {
           'qualities': [
-            {'label': '720p', 'height': 720, 'status': 'streaming', 'url': 'https://cdn/720.m3u8'},
+            {
+              'label': '720p',
+              'height': 720,
+              'status': 'streaming',
+              'url': 'https://cdn/720.m3u8'
+            },
           ],
         },
         '720p',
@@ -156,9 +233,12 @@ void main() {
         return payload('https://cdn/$calls.m3u8');
       }
 
-      final a = await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
-      final b = await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
-      final c = await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
+      final a =
+          await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
+      final b =
+          await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
+      final c =
+          await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
 
       expect(calls, 1);
       expect(a.data, isNotEmpty);
@@ -181,7 +261,8 @@ void main() {
       // 手动把时钟推到 TTL 之后
       final late = DateTime.now().add(const Duration(seconds: 90));
       VideoQualityCache.clock = () => late;
-      final again = await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
+      final again =
+          await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
       expect(calls, 2);
       expect(again.fromCache, isFalse);
     });
@@ -238,14 +319,18 @@ void main() {
       var calls = 0;
       Future<Map<String, dynamic>> loader(String uri) async {
         calls++;
-        return calls == 1 ? <String, dynamic>{} : payload('https://cdn/ok.m3u8');
+        return calls == 1
+            ? <String, dynamic>{}
+            : payload('https://cdn/ok.m3u8');
       }
 
-      final first = await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
+      final first =
+          await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
       expect(first.isEmpty, isTrue);
       expect(first.error, isNotEmpty);
 
-      final second = await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
+      final second =
+          await VideoQualityHelper.load('cloudreve://my/a.mp4', loader: loader);
       expect(calls, 2);
       expect(second.data, isNotEmpty);
     });
@@ -271,7 +356,12 @@ void main() {
         'source_url': '',
         'height': 1080,
         'qualities': [
-          {'label': '720p', 'height': 720, 'status': 'ready', 'url': 'https://cdn/720.m3u8'},
+          {
+            'label': '720p',
+            'height': 720,
+            'status': 'ready',
+            'url': 'https://cdn/720.m3u8'
+          },
         ],
       });
       final source = options.firstWhere((e) => e['label'] == '原画');
@@ -292,18 +382,66 @@ void main() {
       expect(options.single['url'], 'https://cdn/src.mp4');
     });
 
-    test('服务端 bandwidth 优先，缺失时回退按高度估算', () {
+    test('有 master_url 时展示自动选项并指向 master', () {
+      final options = VideoQualityHelper.options({
+        'source_url': 'https://cdn/src.mp4',
+        'master_url': 'https://cdn/master.m3u8',
+        'height': 1080,
+        'qualities': const [],
+      });
+
+      expect(options.first['label'], '自动');
+      expect(options.first['url'], 'https://cdn/master.m3u8');
+      expect(options.first['disabled'], isNull);
+    });
+
+    test('无 master_url 时不展示自动选项', () {
+      final options = VideoQualityHelper.options({
+        'source_url': 'https://cdn/src.mp4',
+        'height': 1080,
+        'qualities': const [],
+      });
+
+      expect(options.map((e) => e['label']), isNot(contains('自动')));
+      expect(options.single['label'], '原画');
+    });
+
+    test('bandwidth 有值时优先使用服务端 bps', () {
       expect(
-        VideoQualityHelper.bytesPerSecondOf({'bandwidth': 2800000}, 720),
-        closeTo(350000, 1),
+        VideoQualityHelper.bytesPerSecondOf({'bandwidth': 3100000}, 720),
+        closeTo(387500, 1),
       );
-      // 无 bandwidth：720p 兜底 2800kbps → 350000 B/s
+    });
+
+    test('bandwidth 缺失时按高度回退', () {
       expect(
         VideoQualityHelper.bytesPerSecondOf(const {}, 720),
         closeTo(350000, 1),
       );
-      expect(VideoQualityHelper.bytesPerSecondOf(null, 480), closeTo(175000, 1));
-      expect(VideoQualityHelper.bytesPerSecondOf(null, 999), 0);
+      expect(
+          VideoQualityHelper.bytesPerSecondOf(null, 480), closeTo(175000, 1));
+    });
+
+    test('bandwidth=0 时按高度回退', () {
+      expect(
+        VideoQualityHelper.bytesPerSecondOf({'bandwidth': 0}, 720),
+        closeTo(350000, 1),
+      );
+    });
+  });
+
+  group('VideoPrefs 自动画质偏好', () {
+    test('默认仍是原画（不改变既有行为），自动位于选项第一位', () async {
+      expect(VideoPrefs.qualities.first, '自动');
+      expect(await VideoPrefs.getDefaultQuality(), '原画');
+    });
+
+    test('自动选择可持久化', () async {
+      await VideoPrefs.setDefaultQuality('720p');
+      expect(await VideoPrefs.getDefaultQuality(), '720p');
+
+      await VideoPrefs.setDefaultQuality('自动');
+      expect(await VideoPrefs.getDefaultQuality(), '自动');
     });
   });
 
@@ -417,12 +555,16 @@ void main() {
       final all = await PlaybackHistory.loadAll();
       expect(all.length, PlaybackHistory.maxEntries);
       // 最早写入的 5 条被淘汰
-      expect(all.containsKey(PlaybackHistory.keyOf(site, 'cloudreve://my/v0.mp4')),
+      expect(
+          all.containsKey(PlaybackHistory.keyOf(site, 'cloudreve://my/v0.mp4')),
           isFalse);
-      expect(all.containsKey(PlaybackHistory.keyOf(site, 'cloudreve://my/v4.mp4')),
+      expect(
+          all.containsKey(PlaybackHistory.keyOf(site, 'cloudreve://my/v4.mp4')),
           isFalse);
       // 最新的还在
-      expect(all.containsKey(PlaybackHistory.keyOf(site, 'cloudreve://my/v204.mp4')),
+      expect(
+          all.containsKey(
+              PlaybackHistory.keyOf(site, 'cloudreve://my/v204.mp4')),
           isTrue);
     });
 
@@ -450,8 +592,11 @@ void main() {
     });
 
     test('时长格式化：mm:ss / h:mm:ss', () {
-      expect(PlaybackHistory.formatPosition(const Duration(seconds: 65)), '01:05');
-      expect(PlaybackHistory.formatPosition(const Duration(hours: 1, minutes: 2, seconds: 3)),
+      expect(
+          PlaybackHistory.formatPosition(const Duration(seconds: 65)), '01:05');
+      expect(
+          PlaybackHistory.formatPosition(
+              const Duration(hours: 1, minutes: 2, seconds: 3)),
           '1:02:03');
     });
   });

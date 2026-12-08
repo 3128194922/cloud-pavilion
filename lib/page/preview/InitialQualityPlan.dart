@@ -8,6 +8,9 @@
 /// 决策逻辑单独抽成纯函数（无 Flutter 依赖），便于单元测试断言
 /// 「默认 720p 时不会请求原画地址」。
 class InitialQualityPlan {
+  static const String automaticLabel = '自动';
+  static const String sourceLabel = '原画';
+
   /// 最终播放地址
   final String url;
 
@@ -39,6 +42,7 @@ class InitialQualityPlan {
 
   /// 决策入口。
   ///
+  /// - [preferredLabel] 为 `'自动'` 且响应有 `master_url` 时播放 master；
   /// - [preferredLabel] 为 `'原画'` 时不请求画质清单（少一次网络往返）；
   /// - 目标档位不可播（转码中 / 状态失败 / url 为空）时回落到原画；
   /// - 拉清单失败不阻塞播放，直接走原画。
@@ -48,28 +52,50 @@ class InitialQualityPlan {
     required Future<String> Function() loadSourceUrl,
   }) async {
     Map<String, dynamic> data = const {};
-    if (preferredLabel != '原画') {
+    if (preferredLabel != sourceLabel) {
       try {
         data = await loadQualities();
       } catch (_) {
         data = const {};
       }
-      final target = findPlayable(data, preferredLabel);
-      if (target != null) {
-        return InitialQualityPlan(
-          url: target['url'].toString(),
-          label: target['label']?.toString() ?? preferredLabel,
-          height: (target['height'] as num?)?.toInt() ?? 0,
-          isSource: false,
-          item: target,
-          qualities: data,
-        );
+      if (preferredLabel == automaticLabel) {
+        final masterUrl = data['master_url']?.toString().trim() ?? '';
+        if (masterUrl.isNotEmpty) {
+          final height = (data['height'] as num?)?.toInt() ?? 0;
+          return InitialQualityPlan(
+            url: masterUrl,
+            label: automaticLabel,
+            height: height,
+            isSource: false,
+            item: {
+              'id': 'auto',
+              'label': automaticLabel,
+              'height': height,
+              'status': 'ready',
+              'url': masterUrl,
+              'note': '按网络自动选择清晰度',
+            },
+            qualities: data,
+          );
+        }
+      } else {
+        final target = findPlayable(data, preferredLabel);
+        if (target != null) {
+          return InitialQualityPlan(
+            url: target['url'].toString(),
+            label: target['label']?.toString() ?? preferredLabel,
+            height: (target['height'] as num?)?.toInt() ?? 0,
+            isSource: false,
+            item: target,
+            qualities: data,
+          );
+        }
       }
     }
     final sourceUrl = await loadSourceUrl();
     return InitialQualityPlan(
       url: sourceUrl,
-      label: '原画',
+      label: sourceLabel,
       height: (data['height'] as num?)?.toInt() ?? 0,
       isSource: true,
       qualities: data,

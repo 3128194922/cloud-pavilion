@@ -74,6 +74,14 @@ android {
         }
     }
 
+    // Flutter 引擎由 Flutter Gradle 插件按 target-platform 打包，不会完全受
+    // defaultConfig.ndk.abiFilters 约束；显式排除预编译 x86_64 库。
+    packagingOptions {
+        jniLibs {
+            excludes += ['lib/x86_64/**']
+        }
+    }
+
     signingConfigs {
         if (keystorePropertiesFile.exists()) {
             release {
