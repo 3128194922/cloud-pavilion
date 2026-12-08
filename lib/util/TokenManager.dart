@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
+import 'package:cloudpavilion/util/VideoQualityCache.dart';
 
 /// 当前登录账号的 Token 管理（单账号上下文，多账号切换时整体覆盖）
 ///
@@ -134,6 +135,9 @@ class TokenManager {
   /// 清除 token（安全存储与可能残留的旧明文副本一并清理）
   static Future<void> clear() async {
     _migrated = true; // 主动清除时不再触发迁移
+    // 账号已失效：画质清单是按「站点 + URI」缓存的，必须一起清掉，
+    // 避免下一个账号/站点读到上一账号的转码信息。
+    VideoQualityCache.clear();
     for (final key in const [
       _accessKey,
       _refreshKey,

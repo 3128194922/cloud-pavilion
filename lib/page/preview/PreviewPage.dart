@@ -14,10 +14,16 @@ import 'package:cloudpavilion/model/FileItemModel.dart';
 import 'package:cloudpavilion/page/tools/ShareSheet.dart';
 import 'package:cloudpavilion/util/DownloadManager.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
+import 'package:cloudpavilion/util/TokenManager.dart';
 import 'package:cloudpavilion/util/unlockDelete.dart';
 import 'package:cloudpavilion/util/VideoPrefs.dart';
+import 'package:cloudpavilion/util/VideoFormats.dart';
+import 'package:cloudpavilion/util/PlaybackHistory.dart';
+import 'package:cloudpavilion/util/VideoQualityCache.dart';
+import 'package:cloudpavilion/page/preview/InitialQualityPlan.dart';
 import 'package:cloudpavilion/page/preview/VideoFullscreenPage.dart';
 import 'package:cloudpavilion/page/preview/VideoQualityHelper.dart';
+import 'package:cloudpavilion/page/preview/VideoErrorView.dart';
 import 'package:cloudpavilion/page/preview/BufferingIndicator.dart';
 import 'package:cloudpavilion/page/preview/StreamSeekBar.dart';
 import 'package:video_player/video_player.dart';
@@ -53,6 +59,42 @@ class _PreviewPageState extends State<PreviewPage> {
   VideoPlayerController? _videoController;
   final TextEditingController _editController = TextEditingController();
   final Map<String, Future<String>> _urls = {};
+
+  // ---------------- 视频播放状态 ----------------
+
+  /// 播放器代际号：切文件 / 重试时自增，异步回调发现代际不符就丢弃
+  int _videoSession = 0;
+
+  /// 当前控制器对应的文件 URI（切页后 [_current] 已变，进度保存必须用它）
+  String? _controllerUri;
+
+  /// 播放失败原因（初始化失败或运行中 hasError），非空时显示错误页
+  String? _videoError;
+
+  /// 画质清单获取失败原因（不影响播放，只影响面板提示）
+  String _qualityError = '';
+
+  /// 本次打开时拉到的画质清单（面板直接复用，不再二次请求）
+  Map<String, dynamic> _qualities = const {};
+
+  /// 默认画质切档前的提示文案（续播）
+  String? _resumeHint;
+
+  /// 进度落盘定时器
+  Timer? _historyTimer;
+  bool _wasPlaying = false;
+  bool _completedHandled = false;
+
+  /// 自动下一集倒计时（秒）
+  static const int _autoNextSeconds = 5;
+  int? _autoNextIndex;
+  String? _autoNextName;
+  int _autoNextLeft = 0;
+  Timer? _autoNextTimer;
+
+  /// 已预取「默认画质地址」的下一集，切过去时不再重复决策/请求
+  final Map<String, InitialQualityPlan> _preloaded = {};
+
   bool _editing = false;
   bool _editLoading = false;
   bool _immersive = false;
@@ -77,18 +119,18 @@ class _PreviewPageState extends State<PreviewPage> {
   double _lineHeight = 1.7;
 
   static const _imageExts = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
-  static const _videoExts = ['mp4', 'webm', 'mkv', 'avi', 'mov', '3gp'];
+
   static const _textExts = [
     'txt', 'md', 'json', 'js', 'css', 'html', 'xml', 'yaml', 'yml',
     'log', 'csv', 'conf', 'ini', 'sh', 'java', 'py', 'go', 'c', 'cpp',
-    'h', 'dart', 'ts', 'php', 'rb',
+    'h', 'dart', 'php', 'rb',
   ];
 
   FileItemModel get _current => _items[_index];
   String get _ext => _current.name.split('.').last.toLowerCase();
   bool get _isMarkdown => _ext == 'md' || _ext == 'markdown';
   bool get _isImage => _imageExts.contains(_ext);
-  bool get _isVideo => _videoExts.contains(_ext);
+  bool get _isVideo => VideoFormats.isVideo(_current.name);
   bool get _hasSiblings => _items.length > 1;
 
   /// 获取文件预览地址（带缓存）
@@ -117,7 +159,10 @@ class _PreviewPageState extends State<PreviewPage> {
   void dispose() {
     _mdRenderDebounce?.cancel();
     _editController.removeListener(_onMdChanged);
-    _videoController?.dispose();
+    _historyTimer?.cancel();
+    _autoNextTimer?.cancel();
+    _saveHistory(); // 退出页面保存进度（异步落盘，不阻塞销毁）
+    _disposeVideo();
     _editController.dispose();
     _pageController.dispose();
     super.dispose();
@@ -132,55 +177,325 @@ class _PreviewPageState extends State<PreviewPage> {
     });
   }
 
-  /// 为当前文件初始化视频播放器（切换文件时重建）
-  void _setupVideo() {
-    _videoController?.dispose();
-    _videoController = null;
+  /// 为当前文件初始化视频播放器（切换文件时重建）。
+  ///
+  /// **只创建一次控制器**：先决定目标档位（默认画质 → 不可用回落原画），
+  /// 拿到地址后才 initialize。旧实现「先按原画 play() 再异步切档」，
+  /// 会让默认 720p 的用户白拉一路原画流。
+  Future<void> _setupVideo() async {
+    final session = ++_videoSession;
+    _saveHistory(); // 切走前先记住上一段的进度（此时 _controllerUri 仍是旧文件）
+    _historyTimer?.cancel();
+    _cancelAutoNext(notify: false);
+    _disposeVideo();
     _dragValue = null;
     _qualityLabel = '原画';
-    if (!_isVideo) return;
-    _refreshQualities();
-    _urlOf(_current.path).then((url) {
-      if (!mounted) return;
-      _videoController = VideoPlayerController.networkUrl(Uri.parse(url));
-      _videoController!.initialize().then((_) {
-        if (!mounted) return;
-        // 原画：用文件大小 / 时长换算码率，供缓冲速度估算
-        final dur = _videoController!.value.duration.inMilliseconds;
-        if (dur > 0 && _current.size > 0) {
-          _bitrateBps = _current.size / (dur / 1000.0);
-        } else {
-          _bitrateBps = 0;
-        }
-        setState(() {});
-        _videoController!.play();
-        // 应用「在线视频默认画质」：原画则不切
-        _applyDefaultQuality();
-      }).catchError((_) {});
+    _resumeHint = null;
+    _qualities = const {};
+    _qualityError = '';
+    _videoError = null;
+    _bitrateBps = 0;
+    if (!_isVideo) {
+      if (mounted) setState(() {});
+      return;
+    }
+
+    final item = _current;
+    final uri = item.path;
+    if (mounted) setState(() {}); // 进入 loading（控制器为 null）
+
+    final preferred = await VideoPrefs.getDefaultQuality();
+    if (!mounted || session != _videoSession) return;
+
+    // 自动下一集时已预取过的决策直接复用，避免重复拉清单 / 直链
+    final preloaded = _preloaded.remove(uri);
+    InitialQualityPlan plan;
+    try {
+      plan = preloaded ??
+          await InitialQualityPlan.resolve(
+            preferredLabel: preferred,
+            loadQualities: () async {
+              final result = await VideoQualityHelper.load(uri);
+              _qualityError = result.hasError ? result.errorText : '';
+              return result.data;
+            },
+            loadSourceUrl: () => _urlOf(uri),
+          );
+    } catch (e) {
+      // 直链都拿不到：明确报错，不静默（旧实现 .catchError((_) {}) 会白屏）
+      if (!mounted || session != _videoSession) return;
+      setState(() => _videoError = _describePlaybackError(e));
+      return;
+    }
+    if (!mounted || session != _videoSession) return;
+    _qualities = plan.qualities;
+
+    if (!plan.hasUrl) {
+      setState(() {
+        _videoError = _qualityError.isNotEmpty ? _qualityError : '没有拿到播放地址';
+      });
+      return;
+    }
+    // 单一播放请求证据：一次打开只走到这里一次，且档位即目标档位
+    debugPrint('[video] open request=1 label=${plan.label} '
+        'height=${plan.height} source=${plan.isSource} '
+        'url=${_sanitizeUrl(plan.url)}');
+
+    final controller = VideoPlayerController.networkUrl(
+      Uri.parse(plan.url),
+      // 原画是签名直链，不需要鉴权头；HLS 档位沿用原有 token 头
+      httpHeaders: plan.isSource ? const <String, String>{} : await _authHeaders(),
+    );
+
+    try {
+      await controller.initialize();
+    } catch (e) {
+      await controller.dispose();
+      if (!mounted || session != _videoSession) return;
+      setState(() => _videoError = _describePlaybackError(e));
+      return;
+    }
+    if (!mounted || session != _videoSession) {
+      await controller.dispose();
+      return;
+    }
+
+    _videoController = controller;
+    _controllerUri = uri;
+    _qualityLabel = plan.label;
+    _completedHandled = false;
+    _wasPlaying = false;
+    _bitrateBps = plan.isSource
+        ? _bitrateOfSource(controller)
+        : VideoQualityHelper.bytesPerSecondOf(plan.item, plan.height);
+    controller.addListener(_onVideoValue);
+
+    // 续播：位置在 [10s, duration-10s] 内才自动接上
+    final resume = PlaybackHistory.resumeOf(await PlaybackHistory.get(
+      site: await SpUtils.getString('CurrentBaseUrl'),
+      uri: uri,
+    ));
+    if (!mounted || session != _videoSession) return;
+    // 若期间又被切页 / 重试替换掉，绝不能再操作已废弃的控制器
+    if (!identical(_videoController, controller)) return;
+    if (resume != null) {
+      await controller.seekTo(resume);
+      if (!mounted || !identical(_videoController, controller)) return;
+    }
+    await controller.play();
+    if (!mounted || !identical(_videoController, controller)) return;
+    setState(() {});
+    _startHistoryTimer();
+    if (resume != null) _showResumeHint(resume);
+  }
+
+  /// 原画码率估算：文件大小 / 时长（没有时长或大小时为 0）
+  double _bitrateOfSource(VideoPlayerController controller) {
+    final dur = controller.value.duration.inMilliseconds;
+    if (dur <= 0 || _current.size <= 0) return 0;
+    return _current.size / (dur / 1000.0);
+  }
+
+  /// HLS 档位需要的鉴权头（原画签名直链不带）
+  Future<Map<String, String>> _authHeaders() async {
+    try {
+      final token = await TokenManager.getAccessToken();
+      if (token.isEmpty) return const {};
+      return {'Authorization': 'Bearer $token'};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// 日志里的 URL 只保留 host，去掉带签名的 query（避免泄漏 token）
+  static String _sanitizeUrl(String url) {
+    try {
+      final u = Uri.parse(url);
+      final last = u.pathSegments.isEmpty ? '' : u.pathSegments.last;
+      return '${u.scheme}://${u.host}${last.isEmpty ? '' : '/…/$last'}';
+    } catch (_) {
+      return '<url>';
+    }
+  }
+
+  String _describePlaybackError(Object e) {
+    final text = e.toString().replaceFirst('Exception: ', '');
+    if (text.length > 160) return '${text.substring(0, 160)}…';
+    return text.isEmpty ? '播放器初始化失败' : text;
+  }
+
+  /// 播放完成 / 暂停 / 退出时的进度保存
+  Future<void> _saveHistory() async {
+    final c = _videoController;
+    final uri = _controllerUri;
+    if (c == null || uri == null || !c.value.isInitialized) return;
+    final pos = c.value.position;
+    if (pos <= Duration.zero) return;
+    await PlaybackHistory.save(
+      site: await SpUtils.getString('CurrentBaseUrl'),
+      uri: uri,
+      position: pos,
+      duration: c.value.duration,
+    );
+  }
+
+  /// 每 8 秒落一次进度（异常退出最多丢 8 秒）
+  void _startHistoryTimer() {
+    _historyTimer?.cancel();
+    _historyTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (_videoController?.value.isPlaying == true) _saveHistory();
     });
   }
 
-  /// 首次打开视频时自动切到设置里的默认画质。
-  /// 服务端所有档位都是 ready，切换过程不会弹转码等待框。
-  Future<void> _applyDefaultQuality() async {
-    if (!_isVideo) return;
-    final want = await VideoPrefs.getDefaultQuality();
-    if (!mounted || want == '原画' || want == _qualityLabel) return;
+  Future<void> _clearHistory() async {
+    final uri = _controllerUri ?? _current.path;
+    await PlaybackHistory.remove(
+      site: await SpUtils.getString('CurrentBaseUrl'),
+      uri: uri,
+    );
+  }
+
+  void _showResumeHint(Duration at) {
+    _resumeHint = '已从 ${PlaybackHistory.formatPosition(at)} 继续播放';
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(_resumeHint!),
+      duration: const Duration(seconds: 4),
+      action: SnackBarAction(label: '从头播放', onPressed: _playFromStart),
+    ));
+  }
+
+  /// 「从头播放」：回到 0 并清掉这条记录
+  Future<void> _playFromStart() async {
+    final c = _videoController;
+    if (c == null || !c.value.isInitialized) return;
+    await c.seekTo(Duration.zero);
+    await _clearHistory();
     if (!mounted) return;
-    final data = await VideoQualityHelper.fetch(_current.path);
+    if (!c.value.isPlaying) c.play();
+    setState(() => _resumeHint = null);
+  }
+
+  /// 控制器状态监听：错误 / 暂停 / 播放完成
+  void _onVideoValue() {
+    final c = _videoController;
+    if (c == null || !mounted) return;
+    final v = c.value;
+    if (v.hasError) {
+      final text = v.errorDescription?.trim() ?? '';
+      final msg = text.isEmpty ? '视频解码失败，可能是格式不受支持' : text;
+      if (_videoError != msg) setState(() => _videoError = msg);
+      return;
+    }
+    if (v.isPlaying) {
+      _wasPlaying = true;
+    } else if (_wasPlaying) {
+      _wasPlaying = false;
+      _saveHistory(); // 暂停即保存
+    }
+    if (v.isCompleted && !_completedHandled) {
+      _completedHandled = true;
+      _onVideoCompleted();
+    }
+  }
+
+  Future<void> _onVideoCompleted() async {
+    await _clearHistory(); // 播放完成清除记录
     if (!mounted) return;
-    final list = (data['qualities'] as List?) ?? const [];
-    Map<String, dynamic>? target;
-    for (final e in list) {
-      if (e is Map && e['label']?.toString() == want) {
-        target = Map<String, dynamic>.from(e);
+    await _maybeAutoNext();
+  }
+
+  /// 播完后自动找下一个视频 sibling，倒计时自动播放
+  Future<void> _maybeAutoNext() async {
+    if (_autoNextTimer != null || _autoNextIndex != null) return;
+    var next = -1;
+    for (var i = _index + 1; i < _items.length; i++) {
+      final it = _items[i];
+      if (it.type == 1) continue;
+      // 只接视频 sibling：图片 / 文本的翻页逻辑完全不受影响
+      if (VideoFormats.isVideo(it.name)) {
+        next = i;
         break;
       }
     }
-    // 源片分辨率不够时没有该档位，保持原画
-    if (target == null) return;
+    if (next < 0) return;
+
+    final item = _items[next];
+    // 预取下一集的默认画质地址：清单走 45s 缓存，切过去时基本零等待
+    try {
+      final plan = await InitialQualityPlan.resolve(
+        preferredLabel: await VideoPrefs.getDefaultQuality(),
+        loadQualities: () async => (await VideoQualityHelper.load(item.path)).data,
+        loadSourceUrl: () => _urlOf(item.path),
+      );
+      if (plan.hasUrl) _preloaded[item.path] = plan;
+    } catch (_) {}
     if (!mounted) return;
-    await _switchQuality(target);
+
+    setState(() {
+      _autoNextIndex = next;
+      _autoNextName = item.name;
+      _autoNextLeft = _autoNextSeconds;
+    });
+    _autoNextTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
+      setState(() => _autoNextLeft--);
+      if (_autoNextLeft <= 0) {
+        t.cancel();
+        _autoNextTimer = null;
+        _playNextNow();
+      }
+    });
+  }
+
+  /// 取消自动下一集（点击 / 滑动 / 手动切页都会走这里）
+  void _cancelAutoNext({bool notify = true}) {
+    _autoNextTimer?.cancel();
+    _autoNextTimer = null;
+    if (_autoNextIndex == null) return;
+    if (notify && mounted) {
+      setState(() {
+        _autoNextIndex = null;
+        _autoNextLeft = 0;
+      });
+    } else {
+      _autoNextIndex = null;
+      _autoNextLeft = 0;
+    }
+  }
+
+  void _playNextNow() {
+    final idx = _autoNextIndex;
+    _cancelAutoNext();
+    if (idx == null || !mounted) return;
+    if (_pageController.hasClients) {
+      _pageController.animateToPage(idx,
+          duration: const Duration(milliseconds: 320), curve: Curves.easeOut);
+    } else {
+      setState(() => _index = idx);
+      _setupVideo();
+    }
+  }
+
+  void _disposeVideo() {
+    final c = _videoController;
+    if (c == null) return;
+    c.removeListener(_onVideoValue);
+    c.dispose();
+    _videoController = null;
+    _controllerUri = null;
+    _wasPlaying = false;
+    _completedHandled = false;
+  }
+
+  /// 初始化失败后的重试：清掉画质缓存与直链缓存再重建
+  Future<void> _retryVideo() async {
+    final uri = _current.path;
+    VideoQualityCache.invalidateUri(uri);
+    _urls.remove(uri);
+    await _setupVideo();
   }
 
   /// 沉浸模式：仅收起 / 恢复应用内顶栏 + 操作栏（系统状态栏保持可见）
@@ -233,6 +548,12 @@ class _PreviewPageState extends State<PreviewPage> {
     // 旧直链永远返回旧内容。必须先失效缓存/页面 URL，再回读校验。
     FileApi.invalidateUrlCache(uri);
     _urls.remove(uri);
+    // 画质清单 / 播放进度跟着文件实体一起失效
+    VideoQualityCache.invalidateUri(uri);
+    PlaybackHistory.remove(
+      site: await SpUtils.getString('CurrentBaseUrl'),
+      uri: uri,
+    );
     final verified = await _verifySavedContent(uri, content);
     if (!mounted) return;
     if (!verified) {
@@ -326,8 +647,16 @@ class _PreviewPageState extends State<PreviewPage> {
     try {
       final ok = await deleteWithUnlock(context, [_current.path]);
       if (!ok || !mounted) return;
+      // 文件已删：画质清单 / 播放进度一并清掉
+      VideoQualityCache.invalidateUri(_current.path);
+      _urls.remove(_current.path);
+      PlaybackHistory.remove(
+        site: await SpUtils.getString('CurrentBaseUrl'),
+        uri: _current.path,
+      );
       // 返回列表并通知刷新
       _changed = true;
+      if (!mounted) return;
       Navigator.pop(context, _changed);
     } catch (e) {
       if (!mounted) return;
@@ -486,6 +815,22 @@ class _PreviewPageState extends State<PreviewPage> {
       final slash = old.path.lastIndexOf('/');
       final newPath =
           slash <= 0 ? name : '${old.path.substring(0, slash)}/$name';
+      // 换了 URI 就等于换了缓存 key：旧画质清单 / 旧直链一律失效
+      VideoQualityCache.invalidateUri(old.path);
+      _urls.remove(old.path);
+      // 播放进度顺手搬到新 URI，重命名后仍能续播
+      final site = await SpUtils.getString('CurrentBaseUrl');
+      final entry = await PlaybackHistory.get(site: site, uri: old.path);
+      if (entry != null) {
+        await PlaybackHistory.save(
+          site: site,
+          uri: newPath,
+          position: entry.position,
+          duration: entry.duration,
+        );
+        await PlaybackHistory.remove(site: site, uri: old.path);
+      }
+      if (!mounted) return;
       setState(() {
         _items[_index] = FileItemModel(
           type: old.type,
@@ -535,6 +880,9 @@ class _PreviewPageState extends State<PreviewPage> {
                     ? PageView.builder(
                         controller: _pageController,
                         onPageChanged: (i) {
+                          // 手滑翻页 = 明确放弃自动下一集
+                          // （进度保存由 _setupVideo 开头统一处理，避免重复落盘）
+                          _cancelAutoNext(notify: false);
                           _setImmersive(false);
                           setState(() => _index = i);
                           _setupVideo();
@@ -545,6 +893,7 @@ class _PreviewPageState extends State<PreviewPage> {
                     : _buildPage(_current)),
           ),
           if (!_editing) _buildTopBar(),
+          if (_autoNextIndex != null) _buildAutoNextCard(),
           _buildBottomControlGroup(),
         ],
       ),
@@ -606,7 +955,7 @@ class _PreviewPageState extends State<PreviewPage> {
     final Widget child;
     if (_imageExts.contains(ext)) {
       child = _buildImagePage(item);
-    } else if (_videoExts.contains(ext)) {
+    } else if (VideoFormats.isVideo(item.name)) {
       child = _buildVideoPage(item);
     } else if (_textExts.contains(ext)) {
       child = _buildTextViewer(item);
@@ -618,11 +967,15 @@ class _PreviewPageState extends State<PreviewPage> {
     }
     // 图片页已自带点击切换沉浸，其余类型统一包裹点击手势
     if (_imageExts.contains(ext)) return child;
-    final isVideo = _videoExts.contains(ext);
+    final isVideo = VideoFormats.isVideo(item.name);
     double? tapX;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () => _setImmersive(!_immersive),
+      onTap: () {
+        // 点画面视为「我要自己看」：取消自动下一集
+        _cancelAutoNext();
+        _setImmersive(!_immersive);
+      },
       // 视频：双击左半屏快退 15s、右半屏快进 15s
       onDoubleTapDown: isVideo ? (d) => tapX = d.localPosition.dx : null,
       onDoubleTap: isVideo
@@ -657,6 +1010,10 @@ class _PreviewPageState extends State<PreviewPage> {
   }
 
   Widget _buildVideoPage(FileItemModel item) {
+    // 播放失败（初始化失败 / 解码错误）：给明确提示 + 重试 + 下载入口，绝不黑屏
+    if (item.path == _current.path && _videoError != null) {
+      return _buildVideoErrorState();
+    }
     final c = _videoController;
     if (item.path != _current.path || c == null || !c.value.isInitialized) {
       if (item.path == _current.path && c != null) {
@@ -688,6 +1045,76 @@ class _PreviewPageState extends State<PreviewPage> {
           compact: false,
         ),
       ],
+    );
+  }
+
+  /// 视频播放失败兜底：错误原因 + 重试 + 下载后播放（不黑屏）
+  Widget _buildVideoErrorState() {
+    return VideoErrorView(
+      message: _videoError,
+      onRetry: _retryVideo,
+      onDownload: _downloadCurrent,
+    );
+  }
+
+  /// 自动下一集倒计时卡片（点击画面 / 滑动 / 取消都会终止）
+  Widget _buildAutoNextCard() {
+    return Positioned(
+      left: 12,
+      right: 12,
+      bottom: 104,
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.78),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.skip_next, color: Colors.white, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '$_autoNextLeft 秒后播放下一集',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _autoNextName ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          const TextStyle(color: Colors.white54, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+              TextButton(
+                onPressed: _cancelAutoNext,
+                style: TextButton.styleFrom(foregroundColor: Colors.white70),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                onPressed: _playNextNow,
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF4C8DFF),
+                ),
+                child: const Text('立即播放'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -834,39 +1261,24 @@ class _PreviewPageState extends State<PreviewPage> {
   /// 当前播放流的平均码率（字节/秒），用于换算缓冲速度
   double _bitrateBps = 0;
 
-  /// 档位对应的目标码率（字节/秒）
-  double _bitrateForHeight(int height) {
-    switch (height) {
-      case 1080:
-        return 4800 * 1000 / 8;
-      case 720:
-        return 2800 * 1000 / 8;
-      case 480:
-        return 1400 * 1000 / 8;
-      case 360:
-        return 800 * 1000 / 8;
-      default:
-        return 0;
-    }
-  }
-
-  Future<void> _refreshQualities() async {
-    if (!_isVideo) return;
-    // 提前拉一次，点开画质面板时可以直接出列表
-    final data = await VideoQualityHelper.fetch(_current.path);
-    if (!mounted || data.isEmpty) return;
-  }
-
-
   Future<void> _openQualitySheet() async {
-    final data = await VideoQualityHelper.fetch(_current.path);
+    final uri = _current.path;
+    // 打开时已经拉过就复用：同一次进入视频不再打第二次 qualities 接口
+    var data = _qualities;
+    var error = _qualityError;
+    if (data.isEmpty) {
+      final result = await VideoQualityHelper.load(uri);
+      if (!mounted) return;
+      data = result.data;
+      error = result.hasError ? result.errorText : '';
+      _qualityError = error;
+      _qualities = data;
+    }
     if (!mounted) return;
     if (data.isEmpty) {
       await VideoQualityHelper.showError(
         context,
-        VideoQualityHelper.lastError.isEmpty
-            ? '服务端没有返回画质数据'
-            : VideoQualityHelper.lastError,
+        error.isEmpty ? '服务端没有返回画质数据' : error,
       );
       return;
     }
@@ -877,6 +1289,8 @@ class _PreviewPageState extends State<PreviewPage> {
       currentLabel: _qualityLabel,
     );
     if (picked == null || !mounted) return;
+    // 置灰档位（如原画直链为空）不可选
+    if (picked['disabled'] == true) return;
     final label = picked['label']?.toString() ?? '';
     if (label == _qualityLabel) return;
     await _switchQuality(picked);
@@ -911,11 +1325,19 @@ class _PreviewPageState extends State<PreviewPage> {
       }
       final old = _videoController;
       final h = (ready?['height'] as num?)?.toInt() ?? 0;
+      final isSource = ready?['id'] == 'source';
+      next.addListener(_onVideoValue);
+      old?.removeListener(_onVideoValue);
       setState(() {
         _videoController = next;
+        _controllerUri = _current.path;
+        _completedHandled = false;
         _qualityLabel =
             ready?['label']?.toString() ?? item['label']?.toString() ?? '原画';
-        _bitrateBps = h > 0 ? _bitrateForHeight(h) : 0;
+        // 服务端给了 bandwidth 就用它，没有才按高度估算
+        _bitrateBps = isSource
+            ? _bitrateOfSource(next)
+            : VideoQualityHelper.bytesPerSecondOf(ready, h);
       });
       await old?.dispose();
     } catch (e) {
@@ -948,8 +1370,13 @@ class _PreviewPageState extends State<PreviewPage> {
               old?.dispose();
               return;
             }
+            // 换了控制器要继续跟踪错误 / 完成 / 暂停保存，否则自动下一集失效
+            old?.removeListener(_onVideoValue);
+            next.addListener(_onVideoValue);
             setState(() {
               _videoController = next;
+              _controllerUri = _current.path;
+              _completedHandled = false;
               _qualityLabel = label;
             });
             if (old != null && old != next) old.dispose();

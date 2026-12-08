@@ -65,22 +65,6 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
 
   // 惰性分片：playlist 自带完整时长，播放器 duration 即真实总长
 
-  /// 档位对应的目标码率（字节/秒）
-  double _bitrateForHeight(int height) {
-    switch (height) {
-      case 1080:
-        return 4800 * 1000 / 8;
-      case 720:
-        return 2800 * 1000 / 8;
-      case 480:
-        return 1400 * 1000 / 8;
-      case 360:
-        return 800 * 1000 / 8;
-      default:
-        return 0;
-    }
-  }
-
   VideoPlayerController get _c => _swapped ?? widget.controller;
 
   @override
@@ -96,41 +80,28 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _c.addListener(_onPlayerChanged);
     _scheduleHide();
-    _loadQualities();
-  }
-
-  Future<void> _loadQualities() async {
-    final uri = widget.uri;
-    if (uri == null || uri.isEmpty) return;
-    final data = await VideoQualityHelper.fetch(uri);
-    if (!mounted || data.isEmpty) return;
-    // 预取一次，让点开画质面板时更快
-    if (data['qualities'] is List) return;
+    // 画质清单由预览页在打开时拉过（VideoQualityCache 45s 内命中），
+    // 这里不再预取——否则每次进全屏都会多打一次 qualities 接口。
   }
 
   /// 全屏页内切换画质
   Future<void> _openQualitySheet() async {
     final uri = widget.uri;
     if (uri == null || uri.isEmpty) return;
-    final data = await VideoQualityHelper.fetch(uri);
+    final result = await VideoQualityHelper.load(uri);
     if (!mounted) return;
-    if (data.isEmpty) {
-      await VideoQualityHelper.showError(
-        context,
-        VideoQualityHelper.lastError.isEmpty
-            ? '服务端没有返回画质数据'
-            : VideoQualityHelper.lastError,
-      );
+    if (result.data.isEmpty) {
+      await VideoQualityHelper.showError(context, result.errorText);
       return;
     }
-    setState(() {
-    });
+    final data = result.data;
     final picked = await VideoQualityHelper.pick(
       context,
       data,
       currentLabel: _qualityLabel,
     );
     if (picked == null || !mounted) return;
+    if (picked['disabled'] == true) return;
     final label = picked['label']?.toString() ?? '';
     if (label == _qualityLabel) return;
 
@@ -163,7 +134,8 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
         _swapped = next;
         _qualityLabel =
             ready?['label']?.toString() ?? picked['label']?.toString() ?? '原画';
-        _bitrateBps = h > 0 ? _bitrateForHeight(h) : 0;
+        // 服务端给了 bandwidth 就优先用
+        _bitrateBps = VideoQualityHelper.bytesPerSecondOf(ready, h);
       });
       // 旧控制器由预览页统一回收
       widget.onQualityChanged?.call(next, _qualityLabel);
@@ -389,8 +361,31 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
               _buildProgressBar(curMs, maxMs, availMs.toDouble(), value),
             ],
 
-            // 加载中提示
-            if (!value.isInitialized || value.isBuffering)
+            // 播放出错：明确提示（否则用户只能对着黑屏转圈）
+            if (value.hasError)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 18, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.7),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        '播放出错：${value.errorDescription ?? '未知错误'}\n请退出全屏后重试或下载观看',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            color: Colors.white, fontSize: 13, height: 1.5),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            // 加载中提示（出错时不再转圈）
+            if (!value.hasError && (!value.isInitialized || value.isBuffering))
               const Positioned.fill(
                 child: IgnorePointer(
                   child: Center(

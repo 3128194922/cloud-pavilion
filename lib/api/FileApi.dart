@@ -9,6 +9,7 @@ import 'package:cloudpavilion/exception/LockConflictException.dart';
 import 'package:cloudpavilion/util/DioUtil.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
 import 'package:cloudpavilion/util/TimeFlowDecoder.dart';
+import 'package:cloudpavilion/util/VideoQualityCache.dart';
 
 /// 文件相关 V4 API（URI 定位）
 class FileApi {
@@ -52,6 +53,8 @@ class FileApi {
   static void clearAllCache() {
     _listCache.clear();
     _infoCache.clear();
+    // 画质清单同样按站点缓存，切账号必须清掉
+    VideoQualityCache.clear();
     // 直链 URL 缓存随账号一并清空，防止跨账号复用
     _urlCache.clear();
     _urlCacheExpiryAt.clear();
