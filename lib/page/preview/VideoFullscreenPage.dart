@@ -7,6 +7,12 @@ import 'package:video_player/video_player.dart';
 import 'package:cloudpavilion/page/preview/VideoQualityHelper.dart';
 import 'package:cloudpavilion/page/preview/StreamSeekBar.dart';
 import 'package:cloudpavilion/page/preview/BufferingIndicator.dart';
+import 'package:cloudpavilion/page/preview/VideoCaptionOverlay.dart';
+import 'package:cloudpavilion/page/preview/VideoSubtitleLoader.dart';
+import 'package:cloudpavilion/page/preview/VideoTrackHelper.dart';
+import 'package:cloudpavilion/page/preview/VideoTrackMenus.dart';
+import 'package:cloudpavilion/util/SpUtils.dart';
+import 'package:cloudpavilion/util/TokenManager.dart';
 
 /// 视频全屏播放页。
 ///
@@ -25,6 +31,17 @@ class VideoFullscreenPage extends StatefulWidget {
     this.uri,
     this.initialQualityLabel = '原画',
     this.bitrateBps = 0,
+    this.qualities = const {},
+    this.subtitleTracks = const [],
+    this.audioTracks = const [],
+    this.initialSubtitleTrack,
+    this.initialCaptionFile,
+    this.initialAudioTrack,
+    this.currentQualityUrl,
+    this.currentPlaybackUrl,
+    this.onTracksLoaded,
+    this.onSubtitleChanged,
+    this.onAudioChanged,
     this.onQualityChanged,
   });
 
@@ -40,9 +57,32 @@ class VideoFullscreenPage extends StatefulWidget {
   /// 当前播放流的平均码率（字节/秒），用于缓冲速度换算
   final double bitrateBps;
 
+  final Map<String, dynamic> qualities;
+  final List<VideoSubtitleTrack> subtitleTracks;
+  final List<PlaybackAudioTrack> audioTracks;
+  final VideoSubtitleTrack? initialSubtitleTrack;
+  final WebVTTCaptionFile? initialCaptionFile;
+  final PlaybackAudioTrack? initialAudioTrack;
+  final String? currentQualityUrl;
+  final String? currentPlaybackUrl;
+
+  final void Function(Map<String, dynamic> qualities)? onTracksLoaded;
+  final void Function(
+    VideoSubtitleTrack? track,
+    WebVTTCaptionFile? file,
+  )? onSubtitleChanged;
+  final void Function(
+    VideoPlayerController controller,
+    PlaybackAudioTrack track,
+    String playbackUrl,
+  )? onAudioChanged;
+
   /// 在全屏页切换画质后回调，把新控制器交回预览页
-  final void Function(VideoPlayerController controller, String label)?
-      onQualityChanged;
+  final void Function(
+    VideoPlayerController controller,
+    String label,
+    String qualityUrl,
+  )? onQualityChanged;
 
   @override
   State<VideoFullscreenPage> createState() => _VideoFullscreenPageState();
@@ -62,6 +102,14 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
   VideoPlayerController? _swapped;
   late String _qualityLabel = widget.initialQualityLabel;
   late double _bitrateBps = widget.bitrateBps;
+  late Map<String, dynamic> _qualities = widget.qualities;
+  late List<VideoSubtitleTrack> _subtitleTracks = widget.subtitleTracks;
+  late List<PlaybackAudioTrack> _audioTracks = widget.audioTracks;
+  late VideoSubtitleTrack? _selectedSubtitleTrack = widget.initialSubtitleTrack;
+  late WebVTTCaptionFile? _selectedCaptionFile = widget.initialCaptionFile;
+  late PlaybackAudioTrack? _selectedAudioTrack = widget.initialAudioTrack;
+  late String? _qualityStreamUrl = widget.currentQualityUrl;
+  late String? _playbackStreamUrl = widget.currentPlaybackUrl;
 
   // 惰性分片：playlist 自带完整时长，播放器 duration 即真实总长
 
@@ -80,21 +128,73 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _c.addListener(_onPlayerChanged);
     _scheduleHide();
-    // 画质清单由预览页在打开时拉过（VideoQualityCache 45s 内命中），
-    // 这里不再预取——否则每次进全屏都会多打一次 qualities 接口。
+    if (_qualities.isEmpty) unawaited(_loadTracksIfNeeded());
+    // 预览页通常已经传入缓存清单；仅在全屏先于后台清单完成时补拉，
+    // VideoQualityCache 会合并同一文件的并发请求。
+  }
+
+  Future<void> _loadTracksIfNeeded() async {
+    final uri = widget.uri;
+    if (uri == null || uri.isEmpty) return;
+    final result = await VideoQualityHelper.load(uri);
+    if (!mounted || result.data.isEmpty) return;
+    final catalog = VideoTrackCatalog.fromQualities(result.data);
+    setState(() {
+      _qualities = result.data;
+      _subtitleTracks = catalog.subtitles;
+      _audioTracks = catalog.audio;
+      _selectedAudioTrack ??= catalog.defaultAudio();
+    });
+    widget.onTracksLoaded?.call(result.data);
+    if (_selectedSubtitleTrack != null) return;
+
+    final site = await SpUtils.getString('CurrentBaseUrl');
+    final trackId = await VideoTrackPrefs.subtitleTrackId(site: site, uri: uri);
+    final track = catalog.subtitleById(trackId);
+    if (track == null) return;
+    try {
+      final file = await VideoSubtitleLoader.load(track.url);
+      if (!mounted || _selectedSubtitleTrack != null) return;
+      final controller = _c;
+      await controller.setClosedCaptionFile(
+        Future<ClosedCaptionFile>.value(file),
+      );
+      if (!mounted || !identical(_c, controller)) return;
+      setState(() {
+        _selectedSubtitleTrack = track;
+        _selectedCaptionFile = file;
+      });
+      widget.onSubtitleChanged?.call(track, file);
+    } catch (_) {}
   }
 
   /// 全屏页内切换画质
   Future<void> _openQualitySheet() async {
     final uri = widget.uri;
     if (uri == null || uri.isEmpty) return;
-    final result = await VideoQualityHelper.load(uri);
+    var data = _qualities;
+    var error = '';
+    if (data.isEmpty) {
+      final result = await VideoQualityHelper.load(uri);
+      if (!mounted) return;
+      data = result.data;
+      error = result.errorText;
+      if (data.isNotEmpty) {
+        final catalog = VideoTrackCatalog.fromQualities(data);
+        setState(() {
+          _qualities = data;
+          _subtitleTracks = catalog.subtitles;
+          _audioTracks = catalog.audio;
+          _selectedAudioTrack ??= catalog.defaultAudio();
+        });
+        widget.onTracksLoaded?.call(data);
+      }
+    }
     if (!mounted) return;
-    if (result.data.isEmpty) {
-      await VideoQualityHelper.showError(context, result.errorText);
+    if (data.isEmpty) {
+      await VideoQualityHelper.showError(context, error);
       return;
     }
-    final data = result.data;
     final picked = await VideoQualityHelper.pick(
       context,
       data,
@@ -110,8 +210,7 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
     final duration = _c.value.duration;
 
     try {
-      final ready =
-          await VideoQualityHelper.ensureReady(context, uri, picked);
+      final ready = await VideoQualityHelper.ensureReady(context, uri, picked);
       final url = ready?['url']?.toString() ?? '';
       if (url.isEmpty) throw Exception('没有拿到播放地址');
 
@@ -120,6 +219,9 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
         position: position,
         play: playing,
         clampTo: duration,
+        closedCaptionFile: _selectedCaptionFile == null
+            ? null
+            : Future<ClosedCaptionFile>.value(_selectedCaptionFile!),
       );
       if (!mounted) {
         await next.dispose();
@@ -134,11 +236,15 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
         _swapped = next;
         _qualityLabel =
             ready?['label']?.toString() ?? picked['label']?.toString() ?? '原画';
+        _qualityStreamUrl = url;
+        _playbackStreamUrl = url;
+        _selectedAudioTrack =
+            VideoTrackCatalog.fromQualities(_qualities).defaultAudio();
         // 服务端给了 bandwidth 就优先用
         _bitrateBps = VideoQualityHelper.bytesPerSecondOf(ready, h);
       });
       // 旧控制器由预览页统一回收
-      widget.onQualityChanged?.call(next, _qualityLabel);
+      widget.onQualityChanged?.call(next, _qualityLabel, url);
       _showHint('已切到 $_qualityLabel');
     } catch (e) {
       if (mounted) {
@@ -147,6 +253,139 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
         );
       }
     }
+  }
+
+  Future<void> _openSubtitleMenu() async {
+    final controller = _c;
+    if (!controller.value.isInitialized || _subtitleTracks.isEmpty) return;
+    final picked = await VideoTrackMenus.pickSubtitle(
+      context,
+      tracks: _subtitleTracks,
+      selectedTrackId: _selectedSubtitleTrack?.id,
+    );
+    if (picked == null || !mounted) return;
+
+    if (picked.close) {
+      await controller.setClosedCaptionFile(null);
+      if (!mounted || !identical(_c, controller)) return;
+      final uri = widget.uri;
+      if (uri != null && uri.isNotEmpty) {
+        final site = await SpUtils.getString('CurrentBaseUrl');
+        await VideoTrackPrefs.clearSubtitleTrackId(site: site, uri: uri);
+      }
+      if (!mounted || !identical(_c, controller)) return;
+      setState(() {
+        _selectedSubtitleTrack = null;
+        _selectedCaptionFile = null;
+      });
+      widget.onSubtitleChanged?.call(null, null);
+      return;
+    }
+
+    final track = picked.track!;
+    if (track.id == _selectedSubtitleTrack?.id) return;
+    try {
+      final file = await VideoSubtitleLoader.load(track.url);
+      if (!mounted || !identical(_c, controller)) return;
+      await controller.setClosedCaptionFile(
+        Future<ClosedCaptionFile>.value(file),
+      );
+      if (!mounted || !identical(_c, controller)) return;
+      final uri = widget.uri;
+      if (uri != null && uri.isNotEmpty) {
+        final site = await SpUtils.getString('CurrentBaseUrl');
+        await VideoTrackPrefs.setSubtitleTrackId(
+          site: site,
+          uri: uri,
+          trackId: track.id,
+        );
+      }
+      if (!mounted || !identical(_c, controller)) return;
+      setState(() {
+        _selectedSubtitleTrack = track;
+        _selectedCaptionFile = file;
+      });
+      widget.onSubtitleChanged?.call(track, file);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('字幕加载失败，请稍后重试')),
+      );
+    }
+  }
+
+  Future<void> _openAudioMenu() async {
+    if (!VideoTrackHelper.shouldShowAudioMenu(_audioTracks)) return;
+    final picked = await VideoTrackMenus.pickAudio(
+      context,
+      tracks: _audioTracks,
+      selectedTrackId: _selectedAudioTrack?.id,
+    );
+    if (picked == null || !mounted) return;
+    if (picked.id == _selectedAudioTrack?.id) return;
+    await _switchAudio(picked);
+  }
+
+  Future<void> _switchAudio(PlaybackAudioTrack track) async {
+    final previous = _c;
+    if (!previous.value.isInitialized) return;
+    final url = track.url.isNotEmpty
+        ? track.url
+        : (_qualityStreamUrl ?? _playbackStreamUrl ?? '');
+    if (url.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('该音轨没有可用播放地址')),
+      );
+      return;
+    }
+
+    try {
+      final next = await VideoQualityHelper.buildController(
+        url,
+        position: previous.value.position,
+        play: previous.value.isPlaying,
+        clampTo: previous.value.duration,
+        closedCaptionFile: _selectedCaptionFile == null
+            ? null
+            : Future<ClosedCaptionFile>.value(_selectedCaptionFile!),
+        httpHeaders: await _authHeadersForUrl(url),
+      );
+      if (!mounted || !identical(_c, previous)) {
+        await next.dispose();
+        return;
+      }
+      previous.removeListener(_onPlayerChanged);
+      next.addListener(_onPlayerChanged);
+      setState(() {
+        _swapped = next;
+        _playbackStreamUrl = url;
+        _selectedAudioTrack = track;
+      });
+      widget.onAudioChanged?.call(next, track, url);
+      _showHint('已切换到 ${track.name}');
+      _scheduleHide();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('切换音轨失败，请稍后重试')),
+      );
+    }
+  }
+
+  Future<Map<String, String>> _authHeadersForUrl(String url) async {
+    try {
+      final base = Uri.parse(await SpUtils.getString('CurrentBaseUrl'));
+      final target = Uri.parse(url);
+      if (base.scheme == target.scheme &&
+          base.host == target.host &&
+          base.port == target.port) {
+        final token = await TokenManager.getAccessToken();
+        if (token.isNotEmpty) {
+          return {'Authorization': 'Bearer $token'};
+        }
+      }
+    } catch (_) {}
+    return const {};
   }
 
   @override
@@ -235,17 +474,22 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
 
   /// 横竖屏切换：当前横屏则锁竖屏，反之锁横屏
   void _toggleOrientation() {
-    final landscape = MediaQuery.of(context).orientation == Orientation.landscape;
+    final landscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
     SystemChrome.setPreferredOrientations(landscape
         ? const [DeviceOrientation.portraitUp]
-        : const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+        : const [
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight
+          ]);
     _scheduleHide();
   }
 
   Future<void> _exit() async {
     _hideTimer?.cancel();
     // 先恢复竖屏再出栈，避免返回时预览页短暂横屏
-    await SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp]);
+    await SystemChrome.setPreferredOrientations(
+        const [DeviceOrientation.portraitUp]);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     if (mounted) Navigator.of(context).pop();
   }
@@ -265,8 +509,8 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
         ? value.duration.inMilliseconds.toDouble()
         : 1.0;
     final availMs = value.duration.inMilliseconds;
-    final curMs =
-        (_dragValue ?? value.position.inMilliseconds.toDouble()).clamp(0.0, maxMs);
+    final curMs = (_dragValue ?? value.position.inMilliseconds.toDouble())
+        .clamp(0.0, maxMs);
 
     return PopScope(
       canPop: false,
@@ -287,6 +531,12 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
                   child: VideoPlayer(_c),
                 ),
               ),
+            ),
+
+            VideoCaptionOverlay(
+              controller: _c,
+              bottom: _controlsVisible ? 76 : 24,
+              horizontalPadding: 32,
             ),
 
             // 缓冲 / 卡顿时在画面中心显示下载速度
@@ -455,6 +705,20 @@ class _VideoFullscreenPageState extends State<VideoFullscreenPage> {
                     ),
                   ),
                 ),
+              ),
+            if (_subtitleTracks.isNotEmpty)
+              _roundButton(
+                icon: _selectedSubtitleTrack == null
+                    ? Icons.subtitles_off_outlined
+                    : Icons.subtitles,
+                onTap: _openSubtitleMenu,
+                tooltip: '字幕',
+              ),
+            if (VideoTrackHelper.shouldShowAudioMenu(_audioTracks))
+              _roundButton(
+                icon: Icons.audiotrack,
+                onTap: _openAudioMenu,
+                tooltip: '音轨',
               ),
             _roundButton(
               icon: Icons.screen_rotation,

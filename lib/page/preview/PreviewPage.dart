@@ -26,6 +26,10 @@ import 'package:cloudpavilion/page/preview/VideoQualityHelper.dart';
 import 'package:cloudpavilion/page/preview/VideoErrorView.dart';
 import 'package:cloudpavilion/page/preview/BufferingIndicator.dart';
 import 'package:cloudpavilion/page/preview/StreamSeekBar.dart';
+import 'package:cloudpavilion/page/preview/VideoCaptionOverlay.dart';
+import 'package:cloudpavilion/page/preview/VideoSubtitleLoader.dart';
+import 'package:cloudpavilion/page/preview/VideoTrackHelper.dart';
+import 'package:cloudpavilion/page/preview/VideoTrackMenus.dart';
 import 'package:video_player/video_player.dart';
 
 /// 文件在线预览页（图片 / 视频 / 文本；音频由 AudioPlayerPage 处理）
@@ -77,6 +81,16 @@ class _PreviewPageState extends State<PreviewPage> {
   /// 本次打开时拉到的画质清单（面板直接复用，不再二次请求）
   Map<String, dynamic> _qualities = const {};
 
+  /// qualities 中的字幕 / 音轨列表，以及当前选择
+  VideoTrackCatalog _trackCatalog = const VideoTrackCatalog();
+  VideoSubtitleTrack? _selectedSubtitleTrack;
+  WebVTTCaptionFile? _selectedCaptionFile;
+  PlaybackAudioTrack? _selectedAudioTrack;
+
+  /// 最近一次选中的画质流与当前实际播放流（音轨可能替换后者）
+  String? _qualityStreamUrl;
+  String? _playbackStreamUrl;
+
   /// 默认画质切档前的提示文案（续播）
   String? _resumeHint;
 
@@ -98,6 +112,7 @@ class _PreviewPageState extends State<PreviewPage> {
   bool _editing = false;
   bool _editLoading = false;
   bool _immersive = false;
+
   /// Markdown 编辑器布局：0=左/上编辑 + 右/下实时预览，1=纯编辑，2=纯预览
   static const int _mdSplit = 0;
   static const int _mdEditOnly = 1;
@@ -121,9 +136,29 @@ class _PreviewPageState extends State<PreviewPage> {
   static const _imageExts = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
 
   static const _textExts = [
-    'txt', 'md', 'json', 'js', 'css', 'html', 'xml', 'yaml', 'yml',
-    'log', 'csv', 'conf', 'ini', 'sh', 'java', 'py', 'go', 'c', 'cpp',
-    'h', 'dart', 'php', 'rb',
+    'txt',
+    'md',
+    'json',
+    'js',
+    'css',
+    'html',
+    'xml',
+    'yaml',
+    'yml',
+    'log',
+    'csv',
+    'conf',
+    'ini',
+    'sh',
+    'java',
+    'py',
+    'go',
+    'c',
+    'cpp',
+    'h',
+    'dart',
+    'php',
+    'rb',
   ];
 
   FileItemModel get _current => _items[_index];
@@ -134,8 +169,8 @@ class _PreviewPageState extends State<PreviewPage> {
   bool get _hasSiblings => _items.length > 1;
 
   /// 获取文件预览地址（带缓存）
-  Future<String> _urlOf(String path) =>
-      _urls.putIfAbsent(path, () => FileApi.getDownloadUrl(path, download: false));
+  Future<String> _urlOf(String path) => _urls.putIfAbsent(
+      path, () => FileApi.getDownloadUrl(path, download: false));
 
   @override
   void initState() {
@@ -146,7 +181,11 @@ class _PreviewPageState extends State<PreviewPage> {
     } else {
       _items = [
         FileItemModel(
-            type: 0, id: '', name: widget.fileName, size: 0, path: widget.fileUri)
+            type: 0,
+            id: '',
+            name: widget.fileName,
+            size: 0,
+            path: widget.fileUri)
       ];
       _index = 0;
     }
@@ -192,6 +231,12 @@ class _PreviewPageState extends State<PreviewPage> {
     _qualityLabel = '原画';
     _resumeHint = null;
     _qualities = const {};
+    _trackCatalog = const VideoTrackCatalog();
+    _selectedSubtitleTrack = null;
+    _selectedCaptionFile = null;
+    _selectedAudioTrack = null;
+    _qualityStreamUrl = null;
+    _playbackStreamUrl = null;
     _qualityError = '';
     _videoError = null;
     _bitrateBps = 0;
@@ -229,6 +274,16 @@ class _PreviewPageState extends State<PreviewPage> {
     }
     if (!mounted || session != _videoSession) return;
     _qualities = plan.qualities;
+    if (_qualities.isEmpty) {
+      final site = await SpUtils.getString('CurrentBaseUrl');
+      _qualities = VideoQualityCache.peek(site, uri) ?? const {};
+    }
+    _trackCatalog = VideoTrackCatalog.fromQualities(_qualities);
+    _selectedAudioTrack = _trackCatalog.defaultAudio();
+    if (_qualities.isNotEmpty) {
+      await _restoreSavedSubtitle(session, uri);
+      if (!mounted || session != _videoSession) return;
+    }
 
     if (!plan.hasUrl) {
       setState(() {
@@ -244,7 +299,11 @@ class _PreviewPageState extends State<PreviewPage> {
     final controller = VideoPlayerController.networkUrl(
       Uri.parse(plan.url),
       // 原画是签名直链，不需要鉴权头；HLS 档位沿用原有 token 头
-      httpHeaders: plan.isSource ? const <String, String>{} : await _authHeaders(),
+      httpHeaders:
+          plan.isSource ? const <String, String>{} : await _authHeaders(),
+      closedCaptionFile: _selectedCaptionFile == null
+          ? null
+          : Future<ClosedCaptionFile>.value(_selectedCaptionFile!),
     );
 
     try {
@@ -263,6 +322,8 @@ class _PreviewPageState extends State<PreviewPage> {
     _videoController = controller;
     _controllerUri = uri;
     _qualityLabel = plan.label;
+    _qualityStreamUrl = plan.url;
+    _playbackStreamUrl = plan.url;
     _completedHandled = false;
     _wasPlaying = false;
     _bitrateBps = plan.isSource
@@ -287,6 +348,9 @@ class _PreviewPageState extends State<PreviewPage> {
     setState(() {});
     _startHistoryTimer();
     if (resume != null) _showResumeHint(resume);
+    if (_qualities.isEmpty) {
+      unawaited(_loadTracksInBackground(session, uri, controller));
+    }
   }
 
   /// 原画码率估算：文件大小 / 时长（没有时长或大小时为 0）
@@ -304,6 +368,68 @@ class _PreviewPageState extends State<PreviewPage> {
       return {'Authorization': 'Bearer $token'};
     } catch (_) {
       return const {};
+    }
+  }
+
+  /// If qualities was already cached when opening the video, restore the
+  /// persisted subtitle before controller initialization.
+  Future<void> _restoreSavedSubtitle(int session, String uri) async {
+    final site = await SpUtils.getString('CurrentBaseUrl');
+    final trackId = await VideoTrackPrefs.subtitleTrackId(site: site, uri: uri);
+    final track = _trackCatalog.subtitleById(trackId);
+    if (track == null) return;
+    try {
+      final file = await VideoSubtitleLoader.load(track.url);
+      if (!mounted || session != _videoSession) return;
+      _selectedSubtitleTrack = track;
+      _selectedCaptionFile = file;
+    } catch (_) {
+      // Subtitle restoration must not prevent video playback.
+    }
+  }
+
+  /// Default quality is "原画", whose decision intentionally skips the
+  /// qualities request. Load the track catalog once in the background so the
+  /// subtitle/audio controls can appear without delaying first frame.
+  Future<void> _loadTracksInBackground(
+    int session,
+    String uri,
+    VideoPlayerController controller,
+  ) async {
+    final result = await VideoQualityHelper.load(uri);
+    if (!mounted || session != _videoSession || result.data.isEmpty) return;
+    if (!identical(_videoController, controller)) return;
+
+    final catalog = VideoTrackCatalog.fromQualities(result.data);
+    setState(() {
+      _qualities = result.data;
+      _qualityError = '';
+      _trackCatalog = catalog;
+      _selectedAudioTrack ??= catalog.defaultAudio();
+    });
+
+    final site = await SpUtils.getString('CurrentBaseUrl');
+    final trackId = await VideoTrackPrefs.subtitleTrackId(site: site, uri: uri);
+    final track = catalog.subtitleById(trackId);
+    if (track == null || _selectedSubtitleTrack != null) return;
+    try {
+      final file = await VideoSubtitleLoader.load(track.url);
+      if (!mounted ||
+          session != _videoSession ||
+          !identical(_videoController, controller) ||
+          _selectedSubtitleTrack != null) {
+        return;
+      }
+      await controller.setClosedCaptionFile(
+        Future<ClosedCaptionFile>.value(file),
+      );
+      if (!mounted || !identical(_videoController, controller)) return;
+      setState(() {
+        _selectedSubtitleTrack = track;
+        _selectedCaptionFile = file;
+      });
+    } catch (_) {
+      // A bad/expired subtitle URL must not affect playback.
     }
   }
 
@@ -424,7 +550,8 @@ class _PreviewPageState extends State<PreviewPage> {
     try {
       final plan = await InitialQualityPlan.resolve(
         preferredLabel: await VideoPrefs.getDefaultQuality(),
-        loadQualities: () async => (await VideoQualityHelper.load(item.path)).data,
+        loadQualities: () async =>
+            (await VideoQualityHelper.load(item.path)).data,
         loadSourceUrl: () => _urlOf(item.path),
       );
       if (plan.hasUrl) _preloaded[item.path] = plan;
@@ -523,7 +650,8 @@ class _PreviewPageState extends State<PreviewPage> {
       _urls.remove(_current.path);
       final url = await _urlOf(_current.path);
       final r = await Dio().get(url,
-          options: Options(responseType: ResponseType.plain,
+          options: Options(
+              responseType: ResponseType.plain,
               headers: {'Cache-Control': 'no-cache'}));
       _editController.text = r.data?.toString() ?? '';
     } catch (_) {
@@ -540,8 +668,7 @@ class _PreviewPageState extends State<PreviewPage> {
       await FileApi.updateFileContent(uri, content);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(appSnack('保存失败：$e'));
+      ScaffoldMessenger.of(context).showSnackBar(appSnack('保存失败：$e'));
       return;
     }
     // Cloudreve 的直链按「文件实体」签发：保存后文件已换成新实体，
@@ -557,8 +684,8 @@ class _PreviewPageState extends State<PreviewPage> {
     final verified = await _verifySavedContent(uri, content);
     if (!mounted) return;
     if (!verified) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          appSnack('已提交，但回读内容不一致，请退出重进确认'));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(appSnack('已提交，但回读内容不一致，请退出重进确认'));
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(appSnack('已保存'));
@@ -575,11 +702,11 @@ class _PreviewPageState extends State<PreviewPage> {
         _urls.remove(uri);
         final url = await FileApi.getDownloadUrl(uri, download: false);
         final r = await Dio().get(url,
-            options: Options(responseType: ResponseType.plain,
+            options: Options(
+                responseType: ResponseType.plain,
                 headers: {'Cache-Control': 'no-cache'}));
-        final remote = (r.data?.toString() ?? '')
-            .replaceAll('\r\n', '\n')
-            .trimRight();
+        final remote =
+            (r.data?.toString() ?? '').replaceAll('\r\n', '\n').trimRight();
         if (remote == local) return true;
         debugPrint('[save-verify] attempt=$attempt mismatch uri=$uri '
             'remoteLen=${remote.length} localLen=${local.length}');
@@ -599,14 +726,14 @@ class _PreviewPageState extends State<PreviewPage> {
   Future<void> _downloadCurrent() async {
     try {
       final url = await FileApi.getDownloadUrl(_current.path);
-      DownloadManager.instance.startDownload(_current.name, url, sourceUri: _current.path);
+      DownloadManager.instance
+          .startDownload(_current.name, url, sourceUri: _current.path);
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(appSnack('开始下载 ${_current.name}'));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(appSnack('下载失败：$e'));
+      ScaffoldMessenger.of(context).showSnackBar(appSnack('下载失败：$e'));
     }
   }
 
@@ -626,12 +753,10 @@ class _PreviewPageState extends State<PreviewPage> {
       final fullUrl = ShareApi.buildFullUrl(siteUrl, path);
       await Clipboard.setData(ClipboardData(text: fullUrl));
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(appSnack('分享链接已复制：$fullUrl'));
+      ScaffoldMessenger.of(context).showSnackBar(appSnack('分享链接已复制：$fullUrl'));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(appSnack('创建分享失败：$e'));
+      ScaffoldMessenger.of(context).showSnackBar(appSnack('创建分享失败：$e'));
     }
   }
 
@@ -660,8 +785,7 @@ class _PreviewPageState extends State<PreviewPage> {
       Navigator.pop(context, _changed);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(appSnack('删除失败：$e'));
+      ScaffoldMessenger.of(context).showSnackBar(appSnack('删除失败：$e'));
     }
   }
 
@@ -734,8 +858,7 @@ class _PreviewPageState extends State<PreviewPage> {
                   children: [
                     for (final h in const [1.4, 1.7, 2.0])
                       ChoiceChip(
-                        label: Text(
-                            h == 1.4 ? '紧凑' : (h == 1.7 ? '标准' : '宽松')),
+                        label: Text(h == 1.4 ? '紧凑' : (h == 1.7 ? '标准' : '宽松')),
                         selected: _lineHeight == h,
                         showCheckmark: false,
                         selectedColor: AppColors.primarySoft,
@@ -847,8 +970,7 @@ class _PreviewPageState extends State<PreviewPage> {
       ScaffoldMessenger.of(context).showSnackBar(appSnack('已重命名'));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(appSnack('重命名失败：$e'));
+      ScaffoldMessenger.of(context).showSnackBar(appSnack('重命名失败：$e'));
     }
   }
 
@@ -961,8 +1083,8 @@ class _PreviewPageState extends State<PreviewPage> {
       child = _buildTextViewer(item);
     } else {
       child = Center(
-        child: Text('暂不支持该类型预览，请下载后查看',
-            style: TextStyle(color: AppColors.ink3)),
+        child:
+            Text('暂不支持该类型预览，请下载后查看', style: TextStyle(color: AppColors.ink3)),
       );
     }
     // 图片页已自带点击切换沉浸，其余类型统一包裹点击手势
@@ -1022,7 +1144,8 @@ class _PreviewPageState extends State<PreviewPage> {
           fit: StackFit.expand,
           children: [
             const ColoredBox(color: Colors.black),
-            BufferingIndicator(controller: c, bytesPerSecond: _bitrateBps, compact: true),
+            BufferingIndicator(
+                controller: c, bytesPerSecond: _bitrateBps, compact: true),
           ],
         );
       }
@@ -1038,6 +1161,10 @@ class _PreviewPageState extends State<PreviewPage> {
             aspectRatio: c.value.aspectRatio,
             child: VideoPlayer(c),
           ),
+        ),
+        VideoCaptionOverlay(
+          controller: c,
+          bottom: _immersive ? 24 : 126,
         ),
         BufferingIndicator(
           controller: c,
@@ -1142,18 +1269,16 @@ class _PreviewPageState extends State<PreviewPage> {
                     ? value.duration.inMilliseconds.toDouble()
                     : 1.0;
                 final availMs = value.duration.inMilliseconds;
-                final curMs = (_dragValue ??
-                        value.position.inMilliseconds.toDouble())
-                    .clamp(0.0, maxMs);
+                final curMs =
+                    (_dragValue ?? value.position.inMilliseconds.toDouble())
+                        .clamp(0.0, maxMs);
                 return Padding(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
                   child: Row(
                     children: [
                       _ctrlIconButton(
-                        icon: value.isPlaying
-                            ? Icons.pause
-                            : Icons.play_arrow,
+                        icon: value.isPlaying ? Icons.pause : Icons.play_arrow,
                         onTap: _togglePlay,
                       ),
                       const SizedBox(width: 3),
@@ -1165,8 +1290,7 @@ class _PreviewPageState extends State<PreviewPage> {
                           positionMs: curMs,
                           totalMs: maxMs,
                           availableMs: availMs.toDouble(),
-                          onChanged: (v) =>
-                              setState(() => _dragValue = v),
+                          onChanged: (v) => setState(() => _dragValue = v),
                           onChangeEnd: (v) {
                             // 惰性分片：任意位置都能即时转，不必限制在已转区间
                             c.seekTo(Duration(milliseconds: v.round()));
@@ -1184,6 +1308,22 @@ class _PreviewPageState extends State<PreviewPage> {
                             : Icons.volume_off,
                         onTap: _toggleVolume,
                       ),
+                      if (_trackCatalog.hasSubtitles)
+                        _ctrlIconButton(
+                          icon: _selectedSubtitleTrack == null
+                              ? Icons.subtitles_off_outlined
+                              : Icons.subtitles,
+                          tooltip: '字幕',
+                          onTap: _openSubtitleMenu,
+                        ),
+                      if (VideoTrackHelper.shouldShowAudioMenu(
+                        _trackCatalog.audio,
+                      ))
+                        _ctrlIconButton(
+                          icon: Icons.audiotrack,
+                          tooltip: '音轨',
+                          onTap: _openAudioMenu,
+                        ),
                       if (_isVideo) ...[
                         const SizedBox(width: 2),
                         _qualityChip(),
@@ -1207,10 +1347,12 @@ class _PreviewPageState extends State<PreviewPage> {
   Widget _ctrlIconButton({
     required IconData icon,
     required VoidCallback onTap,
+    String? tooltip,
   }) {
     return IconButton(
       icon: Icon(icon, color: Colors.white, size: 18),
       onPressed: onTap,
+      tooltip: tooltip,
       padding: const EdgeInsets.all(3),
       constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
       visualDensity: VisualDensity.compact,
@@ -1318,6 +1460,9 @@ class _PreviewPageState extends State<PreviewPage> {
         position: position,
         play: playing,
         clampTo: duration,
+        closedCaptionFile: _selectedCaptionFile == null
+            ? null
+            : Future<ClosedCaptionFile>.value(_selectedCaptionFile!),
       );
       if (!mounted) {
         await next.dispose();
@@ -1332,6 +1477,9 @@ class _PreviewPageState extends State<PreviewPage> {
         _videoController = next;
         _controllerUri = _current.path;
         _completedHandled = false;
+        _qualityStreamUrl = url;
+        _playbackStreamUrl = url;
+        _selectedAudioTrack = _trackCatalog.defaultAudio();
         _qualityLabel =
             ready?['label']?.toString() ?? item['label']?.toString() ?? '原画';
         // 服务端给了 bandwidth 就用它，没有才按高度估算
@@ -1349,6 +1497,138 @@ class _PreviewPageState extends State<PreviewPage> {
     }
   }
 
+  Future<void> _openSubtitleMenu() async {
+    final controller = _videoController;
+    if (controller == null ||
+        !controller.value.isInitialized ||
+        !_trackCatalog.hasSubtitles) {
+      return;
+    }
+    final picked = await VideoTrackMenus.pickSubtitle(
+      context,
+      tracks: _trackCatalog.subtitles,
+      selectedTrackId: _selectedSubtitleTrack?.id,
+    );
+    if (picked == null || !mounted) return;
+
+    if (picked.close) {
+      await controller.setClosedCaptionFile(null);
+      if (!mounted || !identical(_videoController, controller)) return;
+      final site = await SpUtils.getString('CurrentBaseUrl');
+      await VideoTrackPrefs.clearSubtitleTrackId(
+        site: site,
+        uri: _current.path,
+      );
+      if (!mounted || !identical(_videoController, controller)) return;
+      setState(() {
+        _selectedSubtitleTrack = null;
+        _selectedCaptionFile = null;
+      });
+      return;
+    }
+
+    final track = picked.track!;
+    if (track.id == _selectedSubtitleTrack?.id) return;
+    try {
+      final file = await VideoSubtitleLoader.load(track.url);
+      if (!mounted || !identical(_videoController, controller)) return;
+      await controller.setClosedCaptionFile(
+        Future<ClosedCaptionFile>.value(file),
+      );
+      if (!mounted || !identical(_videoController, controller)) return;
+      final site = await SpUtils.getString('CurrentBaseUrl');
+      await VideoTrackPrefs.setSubtitleTrackId(
+        site: site,
+        uri: _current.path,
+        trackId: track.id,
+      );
+      if (!mounted || !identical(_videoController, controller)) return;
+      setState(() {
+        _selectedSubtitleTrack = track;
+        _selectedCaptionFile = file;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('字幕加载失败，请稍后重试')),
+      );
+    }
+  }
+
+  Future<void> _openAudioMenu() async {
+    if (!VideoTrackHelper.shouldShowAudioMenu(_trackCatalog.audio)) return;
+    final picked = await VideoTrackMenus.pickAudio(
+      context,
+      tracks: _trackCatalog.audio,
+      selectedTrackId: _selectedAudioTrack?.id,
+    );
+    if (picked == null || !mounted) return;
+    if (picked.id == _selectedAudioTrack?.id) return;
+    await _switchAudio(picked);
+  }
+
+  Future<void> _switchAudio(PlaybackAudioTrack track) async {
+    final old = _videoController;
+    if (old == null || !old.value.isInitialized) return;
+    final position = old.value.position;
+    final playing = old.value.isPlaying;
+    final duration = old.value.duration;
+    final url = track.url.isNotEmpty ? track.url : (_qualityStreamUrl ?? '');
+    if (url.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('该音轨没有可用播放地址')),
+      );
+      return;
+    }
+
+    try {
+      final next = await VideoQualityHelper.buildController(
+        url,
+        position: position,
+        play: playing,
+        clampTo: duration,
+        closedCaptionFile: _selectedCaptionFile == null
+            ? null
+            : Future<ClosedCaptionFile>.value(_selectedCaptionFile!),
+        httpHeaders: await _authHeadersForUrl(url),
+      );
+      if (!mounted || !identical(_videoController, old)) {
+        await next.dispose();
+        return;
+      }
+      next.addListener(_onVideoValue);
+      old.removeListener(_onVideoValue);
+      setState(() {
+        _videoController = next;
+        _controllerUri = _current.path;
+        _playbackStreamUrl = url;
+        _selectedAudioTrack = track;
+        _completedHandled = false;
+      });
+      await old.dispose();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('切换音轨失败，请稍后重试')),
+      );
+    }
+  }
+
+  /// Signed playback URLs may be cross-origin. Only attach the Cloudreve
+  /// token when the playlist stays on the current site's exact origin.
+  Future<Map<String, String>> _authHeadersForUrl(String url) async {
+    try {
+      final base = Uri.parse(await SpUtils.getString('CurrentBaseUrl'));
+      final target = Uri.parse(url);
+      if (base.scheme == target.scheme &&
+          base.host == target.host &&
+          base.port == target.port) {
+        return _authHeaders();
+      }
+    } catch (_) {}
+    return const {};
+  }
+
   /// 进入全屏播放（横竖屏自由旋转、进度条可锁定）
   Future<void> _openFullscreen() async {
     final c = _videoController;
@@ -1363,7 +1643,48 @@ class _PreviewPageState extends State<PreviewPage> {
           uri: _current.path,
           initialQualityLabel: _qualityLabel,
           bitrateBps: _bitrateBps,
-          onQualityChanged: (next, label) {
+          qualities: _qualities,
+          subtitleTracks: _trackCatalog.subtitles,
+          audioTracks: _trackCatalog.audio,
+          initialSubtitleTrack: _selectedSubtitleTrack,
+          initialCaptionFile: _selectedCaptionFile,
+          initialAudioTrack: _selectedAudioTrack,
+          currentQualityUrl: _qualityStreamUrl,
+          currentPlaybackUrl: _playbackStreamUrl,
+          onTracksLoaded: (data) {
+            if (!mounted) return;
+            final catalog = VideoTrackCatalog.fromQualities(data);
+            setState(() {
+              _qualities = data;
+              _trackCatalog = catalog;
+              _selectedAudioTrack ??= catalog.defaultAudio();
+            });
+          },
+          onSubtitleChanged: (track, file) {
+            if (!mounted) return;
+            setState(() {
+              _selectedSubtitleTrack = track;
+              _selectedCaptionFile = file;
+            });
+          },
+          onAudioChanged: (next, track, playbackUrl) {
+            final old = _videoController;
+            if (!mounted) {
+              old?.dispose();
+              return;
+            }
+            old?.removeListener(_onVideoValue);
+            next.addListener(_onVideoValue);
+            setState(() {
+              _videoController = next;
+              _controllerUri = _current.path;
+              _playbackStreamUrl = playbackUrl;
+              _selectedAudioTrack = track;
+              _completedHandled = false;
+            });
+            if (old != null && old != next) old.dispose();
+          },
+          onQualityChanged: (next, label, qualityUrl) {
             // 全屏页切了画质：这里接管新控制器并回收旧的
             final old = _videoController;
             if (!mounted) {
@@ -1378,6 +1699,9 @@ class _PreviewPageState extends State<PreviewPage> {
               _controllerUri = _current.path;
               _completedHandled = false;
               _qualityLabel = label;
+              _qualityStreamUrl = qualityUrl;
+              _playbackStreamUrl = qualityUrl;
+              _selectedAudioTrack = _trackCatalog.defaultAudio();
             });
             if (old != null && old != next) old.dispose();
           },
@@ -1485,7 +1809,8 @@ class _PreviewPageState extends State<PreviewPage> {
       ),
       blockquotePadding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       listBullet: base,
-      a: TextStyle(color: AppColors.primary, decoration: TextDecoration.underline),
+      a: TextStyle(
+          color: AppColors.primary, decoration: TextDecoration.underline),
       horizontalRuleDecoration: BoxDecoration(
         border: Border(top: BorderSide(color: AppColors.line)),
       ),
@@ -1526,7 +1851,10 @@ class _PreviewPageState extends State<PreviewPage> {
           btn('</>', () => _insertMd('`', '`', '代码')),
           btn('链接', () => _insertMd('[', '](https://)', '链接文字')),
           btn('代码块', () => _insertMd('```\n', '\n```', '代码')),
-          Container(width: 1, margin: const EdgeInsets.symmetric(vertical: 10), color: AppColors.line),
+          Container(
+              width: 1,
+              margin: const EdgeInsets.symmetric(vertical: 10),
+              color: AppColors.line),
           btn(
             _mdMode == _mdSplit
                 ? '纯编辑'
@@ -1558,8 +1886,7 @@ class _PreviewPageState extends State<PreviewPage> {
     final updated = text.replaceRange(start, end, insert);
     _editController.value = TextEditingValue(
       text: updated,
-      selection:
-          TextSelection.collapsed(offset: start + insert.length),
+      selection: TextSelection.collapsed(offset: start + insert.length),
     );
     setState(() => _mdMode = _mdSplit);
   }

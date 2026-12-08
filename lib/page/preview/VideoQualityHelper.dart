@@ -4,6 +4,7 @@ import 'package:video_player/video_player.dart';
 
 import 'package:cloudpavilion/api/FileApi.dart';
 import 'package:cloudpavilion/page/preview/InitialQualityPlan.dart';
+import 'package:cloudpavilion/page/preview/VideoTrackHelper.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
 import 'package:cloudpavilion/util/TokenManager.dart';
 import 'package:cloudpavilion/util/VideoQualityCache.dart';
@@ -357,27 +358,44 @@ class VideoQualityHelper {
     required Duration position,
     required bool play,
     required Duration clampTo,
+    Future<ClosedCaptionFile>? closedCaptionFile,
+    Map<String, String>? httpHeaders,
   }) async {
-    String? token;
-    try {
-      token = await TokenManager.getAccessToken();
-    } catch (_) {}
+    var headers = httpHeaders;
+    if (headers == null) {
+      String? token;
+      try {
+        token = await TokenManager.getAccessToken();
+      } catch (_) {}
+      headers = token == null || token.isEmpty
+          ? const {}
+          : {'Authorization': 'Bearer $token'};
+    }
 
     final controller = VideoPlayerController.networkUrl(
       Uri.parse(url),
-      httpHeaders: token == null || token.isEmpty
-          ? const {}
-          : {'Authorization': 'Bearer $token'},
+      httpHeaders: headers,
+      closedCaptionFile: closedCaptionFile,
     );
-    await controller.initialize();
-
-    final target = position > clampTo
-        ? clampTo
-        : (position < Duration.zero ? Duration.zero : position);
-    if (target > Duration.zero) {
-      await controller.seekTo(target);
+    try {
+      await controller.initialize();
+    } catch (_) {
+      await controller.dispose();
+      rethrow;
     }
-    if (play) {
+
+    final newDuration = controller.value.duration > Duration.zero
+        ? controller.value.duration
+        : clampTo;
+    final resume = VideoTrackHelper.resumePlan(
+      position: position,
+      wasPlaying: play,
+      targetDuration: newDuration,
+    );
+    if (resume.position > Duration.zero) {
+      await controller.seekTo(resume.position);
+    }
+    if (resume.play) {
       await controller.play();
     }
     return controller;
