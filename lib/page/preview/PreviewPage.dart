@@ -15,6 +15,7 @@ import 'package:cloudpavilion/page/tools/ShareSheet.dart';
 import 'package:cloudpavilion/util/DownloadManager.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
 import 'package:cloudpavilion/util/unlockDelete.dart';
+import 'package:cloudpavilion/util/VideoPrefs.dart';
 import 'package:cloudpavilion/page/preview/VideoFullscreenPage.dart';
 import 'package:cloudpavilion/page/preview/VideoQualityHelper.dart';
 import 'package:cloudpavilion/page/preview/BufferingIndicator.dart';
@@ -153,8 +154,33 @@ class _PreviewPageState extends State<PreviewPage> {
         }
         setState(() {});
         _videoController!.play();
+        // 应用「在线视频默认画质」：原画则不切
+        _applyDefaultQuality();
       }).catchError((_) {});
     });
+  }
+
+  /// 首次打开视频时自动切到设置里的默认画质。
+  /// 服务端所有档位都是 ready，切换过程不会弹转码等待框。
+  Future<void> _applyDefaultQuality() async {
+    if (!_isVideo) return;
+    final want = await VideoPrefs.getDefaultQuality();
+    if (!mounted || want == '原画' || want == _qualityLabel) return;
+    if (!mounted) return;
+    final data = await VideoQualityHelper.fetch(_current.path);
+    if (!mounted) return;
+    final list = (data['qualities'] as List?) ?? const [];
+    Map<String, dynamic>? target;
+    for (final e in list) {
+      if (e is Map && e['label']?.toString() == want) {
+        target = Map<String, dynamic>.from(e);
+        break;
+      }
+    }
+    // 源片分辨率不够时没有该档位，保持原画
+    if (target == null) return;
+    if (!mounted) return;
+    await _switchQuality(target);
   }
 
   /// 沉浸模式：仅收起 / 恢复应用内顶栏 + 操作栏（系统状态栏保持可见）

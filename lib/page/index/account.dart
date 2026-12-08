@@ -22,6 +22,7 @@ import 'package:cloudpavilion/util/TokenManager.dart';
 import 'package:cloudpavilion/util/UploadManager.dart';
 import 'package:intl/intl.dart';
 import '../../util/SpUtils.dart';
+import '../../util/VideoPrefs.dart';
 
 /// 原生下载相关通道
 const _downloadsChannel = MethodChannel('cloudreve/downloads');
@@ -62,6 +63,99 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
     super.initState();
     getUserInfo();
     _loadDownloadMode();
+    _loadDefaultQuality();
+  }
+
+  /// 在线视频默认画质（本地偏好）
+  String _defaultQuality = '原画';
+
+  Future<void> _loadDefaultQuality() async {
+    final q = await VideoPrefs.getDefaultQuality();
+    if (!mounted) return;
+    setState(() => _defaultQuality = q);
+  }
+
+  /// 选择在线视频默认画质
+  Future<void> _showDefaultQualitySheet() async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        padding: const EdgeInsets.fromLTRB(0, 8, 0, 12),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 10),
+                decoration: BoxDecoration(
+                  color: AppColors.line,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+                child: Row(
+                  children: [
+                    Text('在线视频默认画质',
+                        style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.ink)),
+                    const Spacer(),
+                    Text('首次打开自动切换',
+                        style:
+                            TextStyle(fontSize: 12, color: AppColors.ink3)),
+                  ],
+                ),
+              ),
+              for (final q in VideoPrefs.qualities)
+                InkWell(
+                  onTap: () => Navigator.pop(ctx, q),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 18, vertical: 13),
+                    child: Row(
+                      children: [
+                        Text(q,
+                            style: TextStyle(
+                                fontSize: 14.5,
+                                color: q == _defaultQuality
+                                    ? AppColors.primary
+                                    : AppColors.ink,
+                                fontWeight: q == _defaultQuality
+                                    ? FontWeight.w600
+                                    : FontWeight.normal)),
+                        const Spacer(),
+                        if (q == _defaultQuality)
+                          Icon(Icons.check, size: 18, color: AppColors.primary),
+                      ],
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                child: Text(
+                  '选「原画」则不自动切换；非原画档位由服务端边播边转，拖动和暂停后继续都不会重新等待。',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.ink3, height: 1.5),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked == null) return;
+    await VideoPrefs.setDefaultQuality(picked);
+    if (!mounted) return;
+    setState(() => _defaultQuality = picked);
   }
 
   /// 一键清除本地缓存（图片缩略图 / 已缓存音乐 / 下载临时文件）
@@ -276,6 +370,14 @@ class _AccountState extends State<Account> with AutomaticKeepAliveClientMixin {
                 MaterialPageRoute(
                     builder: (_) => const NetworkSpeedTestPage()),
               ),
+            ),
+            SettingRow(
+              icon: Icons.high_quality_outlined,
+              iconColor: FileType.VIDEO.fg,
+              iconBg: FileType.VIDEO.bg,
+              label: '在线视频默认画质',
+              value: _defaultQuality,
+              onTap: _showDefaultQualitySheet,
             ),
           ],
         ),
