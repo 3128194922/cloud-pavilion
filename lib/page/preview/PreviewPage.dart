@@ -7,11 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:cloudpavilion/api/FileApi.dart';
-import 'package:cloudpavilion/api/ShareApi.dart';
 import 'package:cloudpavilion/config/AppTheme.dart';
 import 'package:cloudpavilion/config/AppWidgets.dart';
 import 'package:cloudpavilion/model/FileItemModel.dart';
 import 'package:cloudpavilion/page/tools/ShareSheet.dart';
+import 'package:cloudpavilion/page/tools/ShareFlow.dart';
 import 'package:cloudpavilion/util/DownloadManager.dart';
 import 'package:cloudpavilion/util/ErrorText.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
@@ -749,26 +749,25 @@ class _PreviewPageState extends State<PreviewPage> {
     }
   }
 
-  /// 分享当前文件（完整配置弹窗）
+  /// 分享当前文件（弹窗里可选「分享链接」或「直链」）
   Future<void> _shareCurrent() async {
     final share = await showShareDialog(context, _current.name);
     if (share == null || !mounted) return;
     try {
       final siteUrl = await SpUtils.getString('CurrentBaseUrl');
-      final path = await ShareApi.createShare(
-        _current.path,
-        isPrivate: share.password.isNotEmpty,
-        expireSeconds: share.expireSeconds,
-        password: share.password.isEmpty ? null : share.password,
-        remainDownloads: share.remainDownloads,
+      final outcome = await executeShare(
+        uris: [_current.path],
+        params: share,
+        siteUrl: siteUrl,
       );
-      final fullUrl = ShareApi.buildFullUrl(siteUrl, path);
-      await Clipboard.setData(ClipboardData(text: fullUrl));
+      if (outcome.isEmpty) throw Exception('没有拿到可用地址');
+      await Clipboard.setData(ClipboardData(text: outcome.text));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(appSnack('分享链接已复制：$fullUrl'));
+      ScaffoldMessenger.of(context).showSnackBar(appSnack(outcome.toast()));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(appSnack('创建分享失败：$e'));
+      ScaffoldMessenger.of(context).showSnackBar(appSnack(
+          '${share.directLink ? '创建直链' : '创建分享'}失败：${errorText(e, '未知错误')}'));
     }
   }
 

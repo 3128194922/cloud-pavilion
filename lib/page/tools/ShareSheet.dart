@@ -2,13 +2,21 @@ import 'package:flutter/material.dart';
 import 'package:cloudpavilion/config/AppTheme.dart';
 import 'package:cloudpavilion/config/AppWidgets.dart';
 
-/// 分享参数（有效期 / 访问密码 / 下载后自动过期）
+/// 分享参数（有效期 / 访问密码 / 下载后自动过期 / 分享方式）
 class ShareParams {
   final int? expireSeconds;
   final String password;
   final int? remainDownloads;
+
+  /// true = 直链（带签名、有时效，任何人可直接下载）；
+  /// false = 普通分享链接（/s/xxx 页面，可加密码与有效期）。
+  final bool directLink;
+
   const ShareParams(
-      {this.expireSeconds, this.password = '', this.remainDownloads});
+      {this.expireSeconds,
+      this.password = '',
+      this.remainDownloads,
+      this.directLink = false});
 }
 
 /// 创建分享参数弹窗（存储页批量分享、预览页快捷分享共用）
@@ -18,6 +26,7 @@ Future<ShareParams?> showShareDialog(BuildContext context, String fileName) {
     builder: (ctx) {
       int? expireSeconds;
       bool autoExpire = false;
+      bool directLink = false;
       final passwordController = TextEditingController();
       final remainController = TextEditingController();
       return StatefulBuilder(
@@ -62,46 +71,78 @@ Future<ShareParams?> showShareDialog(BuildContext context, String fileName) {
                   ),
                 ),
                 const SizedBox(height: 14),
-                DropdownButtonFormField<int?>(
-                  initialValue: null,
-                  decoration: appFieldDecoration('有效期', hint: '永久有效'),
-                  items: const [
-                    DropdownMenuItem<int?>(value: null, child: Text('永久')),
-                    DropdownMenuItem<int?>(value: 86400, child: Text('1 天')),
-                    DropdownMenuItem<int?>(
-                        value: 604800, child: Text('7 天')),
-                    DropdownMenuItem<int?>(
-                        value: 2592000, child: Text('30 天')),
-                  ],
-                  onChanged: (v) => setState(() => expireSeconds = v),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: passwordController,
-                  decoration: appFieldDecoration('访问密码', hint: '留空为公开分享'),
-                ),
-                const SizedBox(height: 12),
-                Row(
+                Text('分享方式',
+                    style: TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w600,
+                        color: AppColors.ink3)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
                   children: [
-                    Expanded(
-                      child: Text('下载后自动过期',
-                          style: TextStyle(
-                              fontSize: 14, color: AppColors.ink)),
+                    ChoiceChip(
+                      label: const Text('分享链接'),
+                      selected: !directLink,
+                      onSelected: (_) => setState(() => directLink = false),
                     ),
-                    Switch(
-                      value: autoExpire,
-                      activeTrackColor: AppColors.primary,
-                      onChanged: (v) => setState(() => autoExpire = v),
+                    ChoiceChip(
+                      label: const Text('直链'),
+                      selected: directLink,
+                      onSelected: (_) => setState(() => directLink = true),
                     ),
                   ],
                 ),
-                if (autoExpire) ...[
+                const SizedBox(height: 6),
+                Text(
+                  directLink
+                      ? '直链是带签名的临时下载地址，任何人打开即下载，默认 1 小时有效；不支持密码与下载次数限制。'
+                      : '分享链接打开后是网盘页面，可加密码、有效期与下载次数限制。',
+                  style: TextStyle(fontSize: 12, color: AppColors.ink3, height: 1.4),
+                ),
+                if (!directLink) ...[
+                  const SizedBox(height: 14),
+                  DropdownButtonFormField<int?>(
+                    initialValue: null,
+                    decoration: appFieldDecoration('有效期', hint: '永久有效'),
+                    items: const [
+                      DropdownMenuItem<int?>(value: null, child: Text('永久')),
+                      DropdownMenuItem<int?>(value: 86400, child: Text('1 天')),
+                      DropdownMenuItem<int?>(
+                          value: 604800, child: Text('7 天')),
+                      DropdownMenuItem<int?>(
+                          value: 2592000, child: Text('30 天')),
+                    ],
+                    onChanged: (v) => setState(() => expireSeconds = v),
+                  ),
                   const SizedBox(height: 12),
                   TextField(
-                    controller: remainController,
-                    keyboardType: TextInputType.number,
-                    decoration: appFieldDecoration('下载次数', hint: '达到次数后失效'),
+                    controller: passwordController,
+                    decoration:
+                        appFieldDecoration('访问密码', hint: '留空为公开分享'),
                   ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text('下载后自动过期',
+                            style: TextStyle(
+                                fontSize: 14, color: AppColors.ink)),
+                      ),
+                      Switch(
+                        value: autoExpire,
+                        activeTrackColor: AppColors.primary,
+                        onChanged: (v) => setState(() => autoExpire = v),
+                      ),
+                    ],
+                  ),
+                  if (autoExpire) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: remainController,
+                      keyboardType: TextInputType.number,
+                      decoration:
+                          appFieldDecoration('下载次数', hint: '达到次数后失效'),
+                    ),
+                  ],
                 ],
               ],
             ),
@@ -122,6 +163,7 @@ Future<ShareParams?> showShareDialog(BuildContext context, String fileName) {
                   remainDownloads: autoExpire
                       ? int.tryParse(remainController.text.trim())
                       : null,
+                  directLink: directLink,
                 ),
               ),
             ),

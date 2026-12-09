@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cloudpavilion/api/FileApi.dart';
-import 'package:cloudpavilion/api/ShareApi.dart';
 import 'package:cloudpavilion/config/AppTheme.dart';
 import 'package:cloudpavilion/config/AppWidgets.dart';
 import 'package:cloudpavilion/enums/FileType.dart';
@@ -9,6 +8,7 @@ import 'package:cloudpavilion/exception/LockConflictException.dart';
 import 'package:cloudpavilion/model/FileItemModel.dart';
 import 'package:cloudpavilion/page/tools/FolderPicker.dart';
 import 'package:cloudpavilion/page/tools/ShareSheet.dart';
+import 'package:cloudpavilion/page/tools/ShareFlow.dart';
 import 'package:cloudpavilion/util/DownloadManager.dart';
 import 'package:cloudpavilion/util/ErrorText.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
@@ -276,40 +276,35 @@ mixin FileSelectionMixin<T extends StatefulWidget> on State<T> {
     afterAction();
   }
 
-  /// 批量分享（配置项与单个分享一致）
+  /// 批量分享（分享链接或直链，由弹窗里的「分享方式」决定）
   Future<void> batchShare(List<FileItemModel> items) async {
     final share = await showShareDialog(context, '${items.length} 个文件');
     if (share == null) return;
     final siteUrl = await SpUtils.getString('CurrentBaseUrl');
-    final links = <String>[];
-    var failed = 0;
-    String? firstError;
-    for (final obj in items) {
-      try {
-        final path = await ShareApi.createShare(
-          obj.path,
-          isPrivate: share.password.isNotEmpty,
-          expireSeconds: share.expireSeconds,
-          password: share.password.isEmpty ? null : share.password,
-          remainDownloads: share.remainDownloads,
-        );
-        links.add(ShareApi.buildFullUrl(siteUrl, path));
-      } catch (e) {
-        failed++;
-        firstError ??= errorText(e, '未知错误');
-      }
-    }
-    exitSelection();
-    if (links.isNotEmpty) {
-      await Clipboard.setData(ClipboardData(text: links.first));
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(appSnack(failed > 0
-          ? '已创建 ${links.length} 个分享，$failed 个失败（$firstError），第一个链接已复制'
-          : '已创建 ${links.length} 个分享，第一个链接已复制'));
-    } else {
+    final files = items.where((e) => !e.isDir).toList();
+    final skipped = items.length - files.length;
+    if (files.isEmpty) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(appSnack('创建分享失败：${firstError ?? '未知错误'}'));
+          .showSnackBar(appSnack('文件夹不支持直链，请选择文件'));
+      return;
+    }
+    try {
+      final outcome = await executeShare(
+        uris: files.map((e) => e.path).toList(),
+        params: share,
+        siteUrl: siteUrl,
+        skipped: skipped,
+      );
+      if (outcome.isEmpty) throw Exception('没有拿到可用地址');
+      await Clipboard.setData(ClipboardData(text: outcome.text));
+      exitSelection();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(appSnack(outcome.toast()));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          appSnack('${share.directLink ? '创建直链' : '创建分享'}失败：${errorText(e, '未知错误')}'));
     }
   }
 

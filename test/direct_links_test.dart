@@ -1,5 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:cloudpavilion/page/tools/ShareFlow.dart';
+import 'package:cloudpavilion/page/tools/ShareSheet.dart';
 import 'package:cloudpavilion/util/DirectLinks.dart';
 
 void main() {
@@ -35,6 +37,57 @@ void main() {
       const links = DirectLinks(urls: []);
       expect(links.isEmpty, isTrue);
       expect(links.clipboardText, '');
+    });
+  });
+
+  group('分享方式提示', () {
+    test('直链：单条/多条都带有效期', () {
+      const one = ShareOutcome(
+          direct: true, count: 1, text: 'x', expiryLabel: '12-09 11:02');
+      expect(one.toast(), '直链已复制，有效至 12-09 11:02');
+
+      const many = ShareOutcome(
+          direct: true, count: 3, text: 'x', expiryLabel: '12-09 11:02');
+      expect(many.toast(), '已复制 3 条直链，有效至 12-09 11:02');
+    });
+
+    test('分享链接：不说有效期', () {
+      const one = ShareOutcome(direct: false, count: 1, text: 'x');
+      expect(one.toast(), '分享链接已创建，已复制');
+
+      const many = ShareOutcome(direct: false, count: 2, text: 'x');
+      expect(many.toast(), '已创建 2 个分享链接，已复制');
+    });
+
+    test('失败与跳过文件夹都会提示', () {
+      const o = ShareOutcome(
+          direct: true, count: 2, text: 'x', failed: 1, skipped: 3,
+          expiryLabel: '01-02 03:04');
+      final t = o.toast();
+      expect(t, contains('1 个失败'));
+      expect(t, contains('跳过 3 个文件夹'));
+    });
+  });
+
+  group('分享执行', () {
+    test('没有文件时返回空结果，并保留所选方式', () async {
+      final direct = await executeShare(
+        uris: const [],
+        params: const ShareParams(directLink: true),
+        siteUrl: 'https://pan.example.com',
+        skipped: 2,
+      );
+      expect(direct.isEmpty, isTrue);
+      expect(direct.direct, isTrue);
+      expect(direct.skipped, 2);
+
+      final share = await executeShare(
+        uris: const ['  '],
+        params: const ShareParams(),
+        siteUrl: 'https://pan.example.com',
+      );
+      expect(share.isEmpty, isTrue);
+      expect(share.direct, isFalse);
     });
   });
 
