@@ -13,6 +13,7 @@ import 'package:cloudpavilion/config/AppWidgets.dart';
 import 'package:cloudpavilion/model/FileItemModel.dart';
 import 'package:cloudpavilion/page/tools/ShareSheet.dart';
 import 'package:cloudpavilion/util/DownloadManager.dart';
+import 'package:cloudpavilion/util/ErrorText.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
 import 'package:cloudpavilion/util/TokenManager.dart';
 import 'package:cloudpavilion/util/unlockDelete.dart';
@@ -924,6 +925,15 @@ class _PreviewPageState extends State<PreviewPage> {
                 },
               ),
               ListTile(
+                leading: Icon(Icons.link, color: AppColors.info),
+                title: const Text('创建直链'),
+                subtitle: const Text('复制可直接访问的下载地址（有时效）'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _copyDirectLink();
+                },
+              ),
+              ListTile(
                 leading: Icon(Icons.info_outline, color: AppColors.ink3),
                 title: const Text('详情'),
                 onTap: () {
@@ -936,6 +946,21 @@ class _PreviewPageState extends State<PreviewPage> {
         ),
       ),
     );
+  }
+
+  /// 创建并复制当前文件直链（带签名、有时效）
+  Future<void> _copyDirectLink() async {
+    try {
+      final links = await FileApi.createDirectLinks([_current.path]);
+      if (links.isEmpty) throw Exception('服务端没有返回直链');
+      await Clipboard.setData(ClipboardData(text: links.clipboardText));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(appSnack(links.toastText()));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(appSnack('创建直链失败：${errorText(e, '未知错误')}'));
+    }
   }
 
   /// 重命名当前文件

@@ -7,6 +7,7 @@ import 'package:cloudpavilion/exception/BusinessException.dart';
 import 'package:cloudpavilion/exception/DebugReportException.dart';
 import 'package:cloudpavilion/exception/LockConflictException.dart';
 import 'package:cloudpavilion/util/DioUtil.dart';
+import 'package:cloudpavilion/util/DirectLinks.dart';
 import 'package:cloudpavilion/util/SpUtils.dart';
 import 'package:cloudpavilion/util/TimeFlowDecoder.dart';
 import 'package:cloudpavilion/util/VideoQualityCache.dart';
@@ -424,6 +425,38 @@ class FileApi {
     final marginMs = (ttlMs * 0.1).clamp(10000, 60000).toInt();
     _saveUrlCache(key, url, now.millisecondsSinceEpoch + ttlMs - marginMs);
     return url;
+  }
+
+  /// 创建文件直链（Cloudreve `POST /api/v4/file/url`）。
+  ///
+  /// 返回带签名、有时效的临时直链（默认 1 小时），与服务端「获取直链」一致；
+  /// 超过服务端批量上限时自动切块请求后合并。
+  static Future<DirectLinks> createDirectLinks(List<String> uris) async {
+    final plain = uris.map(_plainUri).where((e) => e.isNotEmpty).toList();
+    if (plain.isEmpty) return const DirectLinks(urls: []);
+
+    final urls = <String>[];
+    DateTime? expires;
+    for (final chunk in DirectLinks.chunk(plain, 50)) {
+      final result = await DioUtil().request('/api/v4/file/url',
+          method: DioMethod.post,
+          data: {'uris': chunk, 'download': true});
+      final data = result['data'];
+      if (data is! Map) continue;
+      final rawList = data['urls'];
+      if (rawList is List) {
+        for (final item in rawList) {
+          final u = item is Map ? item['url']?.toString() ?? '' : '';
+          if (u.isNotEmpty) urls.add(u);
+        }
+      }
+      final rawExpires = data['expires']?.toString() ?? '';
+      final parsed = DateTime.tryParse(rawExpires);
+      if (parsed != null && (expires == null || parsed.isBefore(expires))) {
+        expires = parsed;
+      }
+    }
+    return DirectLinks(urls: urls, expires: expires);
   }
 
   /// 创建上传会话

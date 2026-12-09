@@ -166,6 +166,16 @@ mixin FileSelectionMixin<T extends StatefulWidget> on State<T> {
               ),
               ListTile(
                 leading:
+                    Icon(Icons.link, color: FileType.IMAGE.fg),
+                title: const Text('创建直链'),
+                subtitle: const Text('复制可直接访问的下载地址（有时效）'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  batchDirectLink(selected.toList());
+                },
+              ),
+              ListTile(
+                leading:
                     Icon(Icons.info_outline, color: AppColors.info),
                 title: const Text('详情'),
                 onTap: () {
@@ -300,6 +310,32 @@ mixin FileSelectionMixin<T extends StatefulWidget> on State<T> {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(appSnack('创建分享失败：${firstError ?? '未知错误'}'));
+    }
+  }
+
+  /// 创建直链（支持多选；文件夹不支持，提示改用分享）
+  Future<void> batchDirectLink(List<FileItemModel> items) async {
+    final files = items.where((e) => !e.isDir).toList();
+    final skipped = items.length - files.length;
+    if (files.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(appSnack('文件夹不支持创建直链，请改用分享或打包下载'));
+      return;
+    }
+    try {
+      final links =
+          await FileApi.createDirectLinks(files.map((e) => e.path).toList());
+      if (links.isEmpty) throw Exception('服务端没有返回直链');
+      await Clipboard.setData(ClipboardData(text: links.clipboardText));
+      if (!mounted) return;
+      final note = skipped > 0 ? '（跳过 $skipped 个文件夹）' : '';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(appSnack('${links.toastText()}$note'));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(appSnack('创建直链失败：${errorText(e, '未知错误')}'));
     }
   }
 
