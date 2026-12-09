@@ -5,6 +5,18 @@ import 'package:cloudpavilion/page/preview/VideoTrackHelper.dart';
 class VideoTrackMenus {
   VideoTrackMenus._();
 
+  /// 副标题只显示「名称里没写到的信息」，避免「简体中文 (SC)」下面又重复「简体中文」。
+  static Widget? _subtitleLine(VideoSubtitleTrack? track) {
+    if (track == null) return null;
+    final label = track.languageLabel;
+    if (label.isEmpty) return null;
+    if (track.displayName.contains(label)) return null;
+    return Text(
+      label,
+      style: const TextStyle(color: Colors.white54, fontSize: 11),
+    );
+  }
+
   static Future<SubtitleMenuOption?> pickSubtitle(
     BuildContext context, {
     required List<VideoSubtitleTrack> tracks,
@@ -59,15 +71,7 @@ class VideoTrackMenus {
                         : FontWeight.normal,
                   ),
                 ),
-                subtitle: option.track == null || option.track!.languageLabel.isEmpty
-                    ? null
-                    : Text(
-                        option.track!.languageLabel,
-                        style: const TextStyle(
-                          color: Colors.white54,
-                          fontSize: 11,
-                        ),
-                      ),
+                subtitle: _subtitleLine(option.track),
                 trailing: option.track?.id == selectedTrackId
                     ? const Icon(
                         Icons.check,
