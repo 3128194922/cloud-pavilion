@@ -3,10 +3,86 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
-/// 播放卡顿 / 缓冲时在画面中央显示进度与实时下载速度。
+/// 用「已缓冲时长的增量」估算下载速度。
 ///
-/// 说明：ExoPlayer 不对外暴露已下载字节数，这里用「已缓冲时长增长速度 × 码率」
-/// 估算下载速率。码率优先取当前档位的目标码率，取不到时退回 文件大小 / 时长。
+/// ExoPlayer 不暴露已下载字节数，只能用「缓冲秒数增长速度 × 码率」换算。
+/// 惰性 HLS 下 `bufferedEnd` 在拖动进度、切档、缓冲区重排时会一步跳几千秒，
+/// 直接相减会算出 6048 MB/s 这种离谱数字，因此这里对每个采样做三重校验：
+/// 1. 首采样只建立基准，不产生速度；
+/// 2. 位置跳变超过 [seekThreshold] 视为拖动，丢弃该窗口并重建基准；
+/// 3. 单窗增量超过 [maxGainSeconds]、或折算速度超过码率 [maxRatio] 倍，一律丢弃。
+class BufferSpeedMeter {
+  Duration _lastEnd = Duration.zero;
+  Duration _lastPos = Duration.zero;
+  bool _primed = false;
+  double _smoothed = 0;
+  bool _hasSample = false;
+
+  /// 单窗内可信的最大缓冲增量（秒）。真实下载 4 秒分片也不会超过这个量级。
+  static const double maxGainSeconds = 12;
+
+  /// 相对该档位码率的最大可信倍数（本机转码约 10 倍速，20 倍已属异常）。
+  static const double maxRatio = 20;
+
+  /// 位置跳变阈值，超过即认为发生了拖动。
+  static const Duration seekThreshold = Duration(milliseconds: 1500);
+
+  bool get hasSample => _hasSample;
+  double get bytesPerSecond => _hasSample ? _smoothed : 0;
+
+  /// 提交一次采样。[elapsedSeconds] 为距上次采样的真实时间。
+  /// 返回本次可用的瞬时速度，0 表示本次数据不可信。
+  double sample({
+    required Duration bufferedEnd,
+    required Duration position,
+    required bool buffering,
+    required double elapsedSeconds,
+    required double tierBytesPerSecond,
+  }) {
+    if (elapsedSeconds <= 0) return 0;
+
+    final seeked =
+        (position - _lastPos).inMilliseconds.abs() > seekThreshold.inMilliseconds;
+    final gained = (bufferedEnd - _lastEnd).inMilliseconds / 1000.0;
+
+    var instant = 0.0;
+    final plausible =
+        _primed && !seeked && gained > 0 && gained <= maxGainSeconds;
+    if (plausible && tierBytesPerSecond > 0) {
+      final candidate = gained / elapsedSeconds * tierBytesPerSecond;
+      if (candidate <= tierBytesPerSecond * maxRatio) {
+        _smoothed = _hasSample ? _smoothed * 0.6 + candidate * 0.4 : candidate;
+        _hasSample = true;
+        instant = candidate;
+      }
+    } else if (_primed && !seeked && gained <= 0 && !buffering) {
+      _smoothed = 0;
+      _hasSample = false;
+    }
+
+    if (!_primed || seeked) {
+      // 基准重建：本次不算速度，也别留着旧读数
+      _hasSample = false;
+      _smoothed = 0;
+      _primed = true;
+    }
+
+    _lastEnd = bufferedEnd;
+    _lastPos = position;
+    return instant;
+  }
+
+  /// 播放源换了（切档 / 换集）：基准全部作废。
+  void reset() {
+    _lastEnd = Duration.zero;
+    _lastPos = Duration.zero;
+    _primed = false;
+    _smoothed = 0;
+    _hasSample = false;
+  }
+}
+
+/// 播放卡顿 / 缓冲时在画面中央显示进度与实时下载速度。
 class BufferingIndicator extends StatefulWidget {
   const BufferingIndicator({
     super.key,
@@ -29,10 +105,8 @@ class BufferingIndicator extends StatefulWidget {
 
 class _BufferingIndicatorState extends State<BufferingIndicator> {
   Timer? _timer;
-  Duration _lastBuffered = Duration.zero;
+  final BufferSpeedMeter _meter = BufferSpeedMeter();
   DateTime _lastAt = DateTime.now();
-  double _mbps = 0;
-  bool _hasSample = false;
 
   @override
   void initState() {
@@ -40,6 +114,15 @@ class _BufferingIndicatorState extends State<BufferingIndicator> {
     _lastAt = DateTime.now();
     _timer = Timer.periodic(const Duration(milliseconds: 500), (_) => _sample());
     widget.controller.addListener(_onChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant BufferingIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _meter.reset();
+      _lastAt = DateTime.now();
+    }
   }
 
   @override
@@ -74,47 +157,35 @@ class _BufferingIndicatorState extends State<BufferingIndicator> {
   void _sample() {
     if (!mounted) return;
     final value = widget.controller.value;
-
-    // 码率来源：外部传入 > 文件大小 / 时长
-    var bytesPerSecond = widget.bytesPerSecond;
-    if (bytesPerSecond <= 0 &&
-        value.duration.inMilliseconds > 0 &&
-        value.size.width > 0) {
-      // 没有文件大小信息时无法换算，保持 0
-      bytesPerSecond = 0;
-    }
-
-    final end = _bufferedEnd(value);
     final now = DateTime.now();
-    final dt = now.difference(_lastAt).inMilliseconds / 1000.0;
+    final elapsed = now.difference(_lastAt).inMilliseconds / 1000.0;
+    if (elapsed < 0.4) return;
 
-    if (dt >= 0.4) {
-      final gained = (end - _lastBuffered).inMilliseconds / 1000.0;
-      if (gained > 0 && bytesPerSecond > 0) {
-        final instant = gained / dt * bytesPerSecond;
-        // 平滑一下，避免数字乱跳
-        _mbps = _hasSample ? _mbps * 0.6 + instant * 0.4 : instant;
-        _hasSample = true;
-      } else if (gained <= 0 && !value.isBuffering) {
-        _mbps = 0;
-      }
-      _lastBuffered = end;
-      _lastAt = now;
-      if (mounted) setState(() {});
-    }
+    _meter.sample(
+      bufferedEnd: _bufferedEnd(value),
+      position: value.position,
+      buffering: value.isBuffering,
+      elapsedSeconds: elapsed,
+      tierBytesPerSecond: widget.bytesPerSecond,
+    );
+    _lastAt = now;
+    setState(() {});
   }
 
   String get _speedText {
-    if (!_hasSample || _mbps <= 0) return '缓存中…';
-    final mb = _mbps / (1024 * 1024);
+    final bps = _meter.bytesPerSecond;
+    // 超过 200 MB/s 必然是错数据（本机转码上限约 10 倍速），宁可显示「缓存中」
+    if (!_meter.hasSample || bps <= 0 || bps > 200 * 1024 * 1024) {
+      return '缓存中…';
+    }
+    final mb = bps / (1024 * 1024);
     if (mb >= 1) return '${mb.toStringAsFixed(1)} MB/s';
-    return '${(_mbps / 1024).toStringAsFixed(0)} KB/s';
+    return '${(bps / 1024).toStringAsFixed(0)} KB/s';
   }
 
   @override
   Widget build(BuildContext context) {
     final value = widget.controller.value;
-
     // 只有真正在缓冲 / 未起播时才显示
     final visible = value.isBuffering ||
         (!value.isInitialized) ||
