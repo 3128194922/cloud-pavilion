@@ -42,6 +42,42 @@ class VideoSubtitleTrack {
   }
 
   String get displayName => name;
+
+  /// 语言码转人类可读，`und`/未知返回空串（界面上不显示）。
+  String get languageLabel => languageDisplay(language);
+}
+
+/// 语言码 → 中文/英文等可读名。未知码原样大写返回，`und` 返回空串。
+String languageDisplay(String raw) {
+  final code = raw.trim().toLowerCase().replaceAll('_', '-');
+  switch (code) {
+    case 'zh-hans':
+    case 'zh-cn':
+    case 'chs':
+      return '简体中文';
+    case 'zh-hant':
+    case 'zh-tw':
+    case 'zh-hk':
+    case 'cht':
+      return '繁體中文';
+    case 'zh':
+    case 'zho':
+    case 'chi':
+      return '中文';
+    case 'en':
+    case 'eng':
+      return 'English';
+    case 'ja':
+    case 'jpn':
+      return '日本語';
+    case 'ko':
+    case 'kor':
+      return '한국어';
+    case 'und':
+    case '':
+      return '';
+  }
+  return code.toUpperCase();
 }
 
 /// One audio rendition returned by `qualities.audio_tracks`.
@@ -82,8 +118,9 @@ class PlaybackAudioTrack {
   }
 
   String get detail {
+    final lang = languageDisplay(language);
     final parts = <String>[
-      if (language.isNotEmpty) language,
+      if (lang.isNotEmpty) lang,
       if (channels > 0) '$channels 声道',
       if (codec.isNotEmpty) codec,
     ];

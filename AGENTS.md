@@ -75,3 +75,23 @@ export PUB_HOSTED_URL="https://pub.flutter-io.cn"
 - 10bit 片源（H.264 High 10 / HEVC Main 10 / yuv420p10le、p010）安卓硬解不了，MediaCodec 初始化直接失败（logcat：`Video player had error 10.k`）。
 - 服务端 `qualities` 已返回 `source_playable` / `source_reason`，客户端在原画初始化失败或运行中 `hasError` 时自动切到最高可播转码档（`InitialQualityPlan.bestPlayable`），只重试一次。
 - 字幕轨 id 是字符串（`s<流索引>` / `e<序号>`），**不能**按 num 强转，否则 `type 'String' is not a subtype of type 'num?'`。
+
+## pub 缓存路径坑（rive_common 原生编译）
+
+Hermes 以 SYSTEM 运行，默认 `PUB_CACHE` 在 `C:\Windows\system32\config\systemprofile\AppData\Local\Pub\Cache`。`rive_common` 的 CMake 工程目录会拼出超长路径，ninja 报：
+
+```
+ninja: error: mkdir(CMakeFiles/rive_text.dir/C_/Windows/System32/config/systemprofile/AppData/Local/Pub/Cache/hosted/pub.flutter-io.cn): No such file or directory
+```
+
+解决办法：把 pub 缓存放到短路径，`pub get` 与 `build` 都要带同一变量：
+
+```bash
+export PUB_CACHE="D:/pubcache"
+flutter pub get
+flutter build apk --release
+```
+
+（不要用 junction `mklink /J C:\pubcache ...` 糊弄，dart 会报 `OS Error 123`。首次编译 rive 的 C++ 约 8 分钟，之后走缓存。）
+
+另：如果 `GeneratedPluginRegistrant.java` 报某个插件包不存在（如 `app.rive.rive.RivePlugin`），说明插件注册文件与 pub 解析结果不一致，跑一次 `flutter pub get` 即可。

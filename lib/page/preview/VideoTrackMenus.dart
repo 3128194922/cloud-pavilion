@@ -59,10 +59,10 @@ class VideoTrackMenus {
                         : FontWeight.normal,
                   ),
                 ),
-                subtitle: option.track == null
+                subtitle: option.track == null || option.track!.languageLabel.isEmpty
                     ? null
                     : Text(
-                        option.track!.language,
+                        option.track!.languageLabel,
                         style: const TextStyle(
                           color: Colors.white54,
                           fontSize: 11,

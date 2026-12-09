@@ -280,6 +280,47 @@ WEBVTT
       );
     });
   });
+
+  group('字幕语言标签', () {
+    test('und 和空值不显示，中文/英文映射正确', () {
+      expect(languageDisplay('und'), '');
+      expect(languageDisplay(''), '');
+      expect(languageDisplay('zh-Hans'), '简体中文');
+      expect(languageDisplay('chi'), '中文');
+      expect(languageDisplay('cht'), '繁體中文');
+      expect(languageDisplay('eng'), 'English');
+      expect(languageDisplay('jpn'), '日本語');
+      expect(languageDisplay('xx'), 'XX');
+    });
+
+    test('字幕轨 languageLabel 与音轨 detail 都用可读名', () {
+      final subtitle = VideoSubtitleTrack.fromMap(<String, dynamic>{
+        'id': 's2',
+        'name': 'SC',
+        'language': 'zh-Hans',
+        'url': 'https://cdn.example/s2.vtt',
+      });
+      expect(subtitle!.languageLabel, '简体中文');
+
+      final undTrack = VideoSubtitleTrack.fromMap(<String, dynamic>{
+        'id': 's3',
+        'name': 'TC',
+        'language': 'und',
+        'url': 'https://cdn.example/s3.vtt',
+      });
+      expect(undTrack!.languageLabel, '');
+
+      final audio = PlaybackAudioTrack.fromMap(<String, dynamic>{
+        'id': 1,
+        'language': 'jpn',
+        'channels': 6,
+        'codec': 'opus',
+        'url': 'https://cdn.example/a.m3u8',
+      });
+      expect(audio!.detail, contains('日本語'));
+      expect(audio.detail, isNot(contains('jpn')));
+    });
+  });
 }
 
 class _CaptureHeadersAdapter implements HttpClientAdapter {
